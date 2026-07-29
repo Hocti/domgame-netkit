@@ -1,0 +1,53 @@
+{
+	"name": "netlobby",
+	"version": "0.1.0",
+	"description": "transport-agnostic lobby + P2P messaging interface for netplay, with an in-process loopback adapter for deterministic tests",
+	"type": "module",
+	"module": "./dist/netlobby.mjs",
+	"types": "./dist/types/index.d.ts",
+	"unpkg": "./dist/netlobby.iife.js",
+	"exports": {
+		".": {
+			"types": "./dist/types/index.d.ts",
+			"development": "./src/index.ts",
+			"import": {
+				"development": "./src/index.ts",
+				"default": "./dist/netlobby.mjs"
+			}
+		}
+	},
+	"scripts": {
+		"build": "vite build && tsc -p tsconfig.build.json",
+		"test": "vitest run --passWithNoTests",
+		"typecheck": "tsc --noEmit -p tsconfig.typecheck.json",
+		"clean": "rm -rf dist .turbo"
+	},
+	"keywords": [
+		"netplay",
+		"lobby",
+		"p2p",
+		"multiplayer",
+		"rollback",
+		"steam"
+	],
+	"author": "hocti",
+	"license": "MIT",
+	"repository": {
+		"type": "git",
+		"url": "https://github.com/Hocti/netlobby/"
+	},
+	"readme": "README.md",
+	"files": [
+		"./dist/",
+		"LICENSE",
+		"package.json",
+		"README.md"
+	],
+	"devDependencies": {
+		"@mono/configs": "workspace:*",
+		"happy-dom": "^20.11.1",
+		"typescript": "latest",
+		"vite": "latest",
+		"vitest": "^4.1.10"
+	}
+}

@@ -1,0 +1,318 @@
+import { describe, expect, it } from 'vitest';
+import { Ch, type INetLobby, type NetEventName, type NetEvents } from '../src/index';
+
+/**
+ * One suite, every adapter.
+ *
+ * This file is the reason the abstraction is worth having. Almost all development happens
+ * against the in-process loopback adapter, but the thing that ships runs on Steam — so the only
+ * defence against "works on the mock, breaks on Steam" is a single set of assertions that every
+ * transport has to satisfy. Any behaviour a test here relies on is, by definition, part of the
+ * contract; anything it does not check is a place two adapters may quietly disagree.
+ *
+ * Add an adapter → write ten lines of {@link Harness} → run this. Nothing else.
+ */
+export type Harness = {
+	name: string;
+	/** `n` independent "machines", each already `init()`ed. */
+	make(n: number): Promise<INetLobby[]>;
+	/** Wait until nothing is in flight. Virtual time for loopback; a real delay for a socket. */
+	settle(): Promise<void>;
+	teardown(): Promise<void> | void;
+};
+
+/** Wait for one event, with a real-time guard so a missing event fails instead of hanging. */
+function once<K extends NetEventName>(l: INetLobby, ev: K, timeoutMs = 2000): Promise<NetEvents[K]> {
+	return new Promise((resolve, reject) => {
+		const timer = setTimeout(() => {
+			off();
+			reject(new Error(`timed out waiting for "${ev}"`));
+		}, timeoutMs);
+		const off = l.on(ev, (payload) => {
+			clearTimeout(timer);
+			off();
+			resolve(payload);
+		});
+	});
+}
+
+/** Collect every occurrence of an event until the returned reader is called. */
+function collect<K extends NetEventName>(l: INetLobby, ev: K): () => NetEvents[K][] {
+	const seen: NetEvents[K][] = [];
+	l.on(ev, (p) => seen.push(p));
+	return () => seen;
+}
+
+const bytes = (...v: number[]): Uint8Array => new Uint8Array(v);
+
+export function runConformance(makeHarness: () => Promise<Harness> | Harness): void {
+	// The harness name is resolved lazily, so a broken adapter fails inside a test rather than
+	// while vitest is still collecting files (where the error has no useful context).
+	describe('INetLobby conformance', () => {
+		/** Boilerplate every case shares: build a world, run the case, always tear down. */
+		async function withPeers<T>(n: number, fn: (peers: INetLobby[], h: Harness) => Promise<T>): Promise<T> {
+			const h = await makeHarness();
+			const peers = await h.make(n);
+			try {
+				return await fn(peers, h);
+			} finally {
+				await h.teardown();
+			}
+		}
+
+		it('init reports a stable identity', async () => {
+			await withPeers(2, async ([a, b]) => {
+				expect(a!.self).not.toBeNull();
+				expect(a!.self!.id).toBeTruthy();
+				expect(a!.self!.id).not.toBe(b!.self!.id);
+				expect(a!.room).toBeNull();
+			});
+		});
+
+		it('creating a room makes the creator the host', async () => {
+			await withPeers(1, async ([a]) => {
+				const room = await a!.createRoom({ name: 'r', maxMembers: 4 });
+				expect(room.hostId).toBe(a!.self!.id);
+				expect(room.members).toHaveLength(1);
+				expect(room.members[0]!.isHost).toBe(true);
+				expect(room.joinable).toBe(true);
+				// The live view must agree with what create() resolved to — a UI binds to one of
+				// them and reads the other, and they cannot disagree.
+				expect(a!.room?.id).toBe(room.id);
+			});
+		});
+
+		it('lists rooms and honours metadata filters', async () => {
+			await withPeers(2, async ([a, b], h) => {
+				if (!a!.caps.listRooms) return;
+				await a!.createRoom({ name: 'r', maxMembers: 4, data: { mode: 'pong', v: '2' } });
+				await h.settle();
+
+				const all = await b!.listRooms();
+				expect(all.some((r) => r.data.mode === 'pong')).toBe(true);
+
+				expect(await b!.listRooms({ filters: [{ key: 'mode', value: 'pong' }] })).toHaveLength(1);
+				expect(await b!.listRooms({ filters: [{ key: 'mode', value: 'chess' }] })).toHaveLength(0);
+				expect(await b!.listRooms({ filters: [{ key: 'v', value: '1', cmp: 'gt' }] })).toHaveLength(1);
+			});
+		});
+
+		it('joining notifies the host and both see the same membership', async () => {
+			await withPeers(2, async ([a, b]) => {
+				const room = await a!.createRoom({ name: 'r', maxMembers: 4 });
+				const joined = once(a!, 'memberJoin');
+				await b!.joinRoom(room.id);
+				const who = await joined;
+
+				expect(who.id).toBe(b!.self!.id);
+				// The snapshot lands before the event: a handler that reads `room` must already
+				// see the joiner, or every UI has to re-query on every notification.
+				expect(a!.room!.members.map((m) => m.id).sort()).toEqual([a!.self!.id, b!.self!.id].sort());
+				expect(b!.room!.members).toHaveLength(2);
+				expect(b!.room!.hostId).toBe(a!.self!.id);
+			});
+		});
+
+		it('refuses to over-fill or enter a locked room', async () => {
+			await withPeers(3, async ([a, b, c], h) => {
+				const room = await a!.createRoom({ name: 'r', maxMembers: 2 });
+				await b!.joinRoom(room.id);
+				await h.settle();
+				await expect(c!.joinRoom(room.id)).rejects.toMatchObject({ code: 'room_full' });
+
+				// Already in a room: creating a second one must be refused, not silently swap the
+				// room out from under a game that is mid-lobby.
+				await expect(a!.createRoom({ name: 'x', maxMembers: 4 })).rejects.toMatchObject({ code: 'already_in_room' });
+				await expect(b!.joinRoom(room.id)).rejects.toMatchObject({ code: 'already_in_room' });
+
+				await a!.setJoinable(false);
+				await h.settle();
+				await expect(c!.joinRoom(room.id)).rejects.toMatchObject({ code: 'room_locked' });
+			});
+		});
+
+		it('room metadata is host-only and reaches everyone', async () => {
+			await withPeers(2, async ([a, b]) => {
+				const room = await a!.createRoom({ name: 'r', maxMembers: 4 });
+				await b!.joinRoom(room.id);
+
+				const changed = once(b!, 'roomDataChanged');
+				await a!.setRoomData({ rules: 'fast', stale: 'x' });
+				expect((await changed).rules).toBe('fast');
+				expect(b!.room!.data.rules).toBe('fast');
+
+				const cleared = once(b!, 'roomDataChanged');
+				await a!.setRoomData({ stale: null });
+				expect((await cleared).stale).toBeUndefined();
+
+				await expect(b!.setRoomData({ rules: 'slow' })).rejects.toMatchObject({ code: 'not_host' });
+			});
+		});
+
+		it('member metadata is writable by its owner and visible to all', async () => {
+			await withPeers(2, async ([a, b]) => {
+				const room = await a!.createRoom({ name: 'r', maxMembers: 4 });
+				await b!.joinRoom(room.id);
+
+				const changed = once(a!, 'memberDataChanged');
+				await b!.setSelfData({ ready: '1', seats: '2' });
+				const m = await changed;
+
+				expect(m.id).toBe(b!.self!.id);
+				expect(m.data.ready).toBe('1');
+				expect(a!.room!.members.find((x) => x.id === b!.self!.id)!.data.seats).toBe('2');
+			});
+		});
+
+		it('delivers messages to one peer and to the whole room', async () => {
+			await withPeers(3, async ([a, b, c], h) => {
+				const room = await a!.createRoom({ name: 'r', maxMembers: 4 });
+				await b!.joinRoom(room.id);
+				await c!.joinRoom(room.id);
+				await h.settle();
+
+				const atB = collect(b!, 'message');
+				const atC = collect(c!, 'message');
+				const backAtA = collect(a!, 'message');
+
+				a!.send(b!.self!.id, Ch.control, bytes(1, 2, 3), 'reliable');
+				a!.send('all', Ch.input, bytes(9), 'unreliable');
+				await h.settle();
+
+				// A transport with no unreliable channel silently upgrades rather than failing —
+				// slower, never broken — so assert against what the caps promised.
+				const expectedMode = a!.caps.unreliable ? 'unreliable' : 'reliable';
+				expect(atB().map((m) => [...m.data])).toEqual([[1, 2, 3], [9]]);
+				expect(atB()[0]!.from).toBe(a!.self!.id);
+				expect(atB()[1]!.mode).toBe(expectedMode);
+				expect(atC().map((m) => [...m.data])).toEqual([[9]]);
+				// 'all' means everyone else — echoing to the sender would double every input.
+				expect(backAtA()).toHaveLength(0);
+			});
+		});
+
+		it('rejects an oversized message instead of dropping it silently', async () => {
+			await withPeers(2, async ([a, b], h) => {
+				const room = await a!.createRoom({ name: 'r', maxMembers: 4 });
+				await b!.joinRoom(room.id);
+				await h.settle();
+
+				const got = collect(b!, 'message');
+				const errored = once(a!, 'error');
+				a!.send('all', Ch.input, new Uint8Array(a!.caps.maxUnreliableBytes + 1), 'unreliable');
+
+				expect((await errored).code).toBe('msg_too_large');
+				await h.settle();
+				expect(got()).toHaveLength(0);
+			});
+		});
+
+		it('a sender may reuse its buffer between frames', async () => {
+			await withPeers(2, async ([a, b], h) => {
+				const room = await a!.createRoom({ name: 'r', maxMembers: 4 });
+				await b!.joinRoom(room.id);
+				await h.settle();
+
+				const got = collect(b!, 'message');
+				const scratch = new Uint8Array([1]);
+				a!.send('all', Ch.input, scratch, 'unreliable');
+				scratch[0] = 2; // next frame overwrites the same buffer
+				a!.send('all', Ch.input, scratch, 'unreliable');
+				await h.settle();
+
+				// If the transport kept a view instead of a copy, both would read 2 — a bug that
+				// only appears once latency delays the first packet past the second write.
+				expect(got().map((m) => m.data[0])).toEqual([1, 2]);
+			});
+		});
+
+		it('kick removes the target and tells both sides why', async () => {
+			await withPeers(2, async ([a, b]) => {
+				const room = await a!.createRoom({ name: 'r', maxMembers: 4 });
+				await b!.joinRoom(room.id);
+
+				const closed = once(b!, 'roomClosed');
+				const left = once(a!, 'memberLeave');
+				await a!.kick(b!.self!.id, 'afk');
+
+				expect((await closed).reason).toBe('kicked');
+				expect(await left).toMatchObject({ id: b!.self!.id, reason: 'kicked' });
+				expect(b!.room).toBeNull();
+				expect(a!.room!.members).toHaveLength(1);
+			});
+		});
+
+		it('host transfer moves authority', async () => {
+			await withPeers(2, async ([a, b], h) => {
+				const room = await a!.createRoom({ name: 'r', maxMembers: 4 });
+				await b!.joinRoom(room.id);
+				if (!a!.caps.transferHost) return;
+
+				const changed = once(b!, 'hostChanged');
+				await a!.transferHost(b!.self!.id);
+				expect((await changed).id).toBe(b!.self!.id);
+				await h.settle();
+
+				expect(b!.room!.hostId).toBe(b!.self!.id);
+				expect(b!.room!.members.find((m) => m.id === b!.self!.id)!.isHost).toBe(true);
+				// Authority actually moved, not just the label.
+				await expect(a!.setRoomData({ k: 'v' })).rejects.toMatchObject({ code: 'not_host' });
+				await b!.setRoomData({ k: 'v' });
+			});
+		});
+
+		it('leaving voluntarily is not reported as the room closing', async () => {
+			await withPeers(2, async ([a, b], h) => {
+				const room = await a!.createRoom({ name: 'r', maxMembers: 4 });
+				await b!.joinRoom(room.id);
+				await h.settle();
+
+				const closedOnSelf = collect(b!, 'roomClosed');
+				const left = once(a!, 'memberLeave');
+				await b!.leaveRoom();
+
+				expect(await left).toMatchObject({ id: b!.self!.id, reason: 'quit' });
+				await h.settle();
+				// A UI that navigates away on `roomClosed` must not also receive it for the exit
+				// it just performed itself.
+				expect(closedOnSelf()).toHaveLength(0);
+				expect(b!.room).toBeNull();
+			});
+		});
+
+		it('the room survives the host leaving when the transport migrates', async () => {
+			await withPeers(3, async ([a, b, c], h) => {
+				const room = await a!.createRoom({ name: 'r', maxMembers: 4 });
+				await b!.joinRoom(room.id);
+				await c!.joinRoom(room.id);
+				await h.settle();
+				if (!a!.caps.hostAutoMigrate) return;
+
+				const changed = once(b!, 'hostChanged');
+				await a!.leaveRoom();
+				const next = await changed;
+
+				expect(next.id).toBe(b!.self!.id); // oldest remaining member inherits
+				await h.settle();
+				expect(b!.room!.members).toHaveLength(2);
+				expect(c!.room!.hostId).toBe(b!.self!.id);
+			});
+		});
+
+		it('dispose leaves the room and stops delivering', async () => {
+			await withPeers(2, async ([a, b], h) => {
+				const room = await a!.createRoom({ name: 'r', maxMembers: 4 });
+				await b!.joinRoom(room.id);
+				await h.settle();
+
+				const left = once(a!, 'memberLeave');
+				b!.dispose();
+				await left;
+				await h.settle();
+
+				expect(a!.room!.members).toHaveLength(1);
+				b!.dispose(); // idempotent
+			});
+		});
+	});
+}
