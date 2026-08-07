@@ -4,20 +4,29 @@
 	"description": "transport-agnostic lobby + P2P messaging interface for netplay, with an in-process loopback adapter for deterministic tests",
 	"type": "module",
 	"module": "./dist/netlobby.mjs",
-	"types": "./dist/types/index.d.ts",
+	"types": "./dist/types/src/index.d.ts",
 	"unpkg": "./dist/netlobby.iife.js",
+	"//exports": "`./server` is the server as a library, for an app that wants to *be* the host rather than connect to one. Node only — it pulls in node:http. Deliberately has no `development` condition: `server/create.ts` imports its neighbours with explicit .ts extensions (node needs them), which only typechecks under this package's own allowImportingTsExtensions, so consumers must resolve to the built types.",
 	"exports": {
 		".": {
-			"types": "./dist/types/index.d.ts",
+			"types": "./dist/types/src/index.d.ts",
 			"development": "./src/index.ts",
 			"import": {
 				"development": "./src/index.ts",
 				"default": "./dist/netlobby.mjs"
 			}
+		},
+		"./server": {
+			"types": "./dist/types/server/create.d.ts",
+			"require": "./dist/server.cjs",
+			"import": "./dist/server.mjs",
+			"default": "./dist/server.mjs"
 		}
 	},
 	"scripts": {
-		"build": "vite build && tsc -p tsconfig.build.json",
+		"serve": "node server/main.ts",
+		"serve:bun": "bun server/main.ts",
+		"build": "vite build && vite build -c vite.server.config.ts && tsc -p tsconfig.build.json",
 		"test": "vitest run --passWithNoTests",
 		"typecheck": "tsc --noEmit -p tsconfig.typecheck.json",
 		"clean": "rm -rf dist .turbo"
@@ -39,12 +48,16 @@
 	"readme": "README.md",
 	"files": [
 		"./dist/",
+		"./server/",
+		"./src/",
 		"LICENSE",
 		"package.json",
 		"README.md"
 	],
+	"//devDependencies": "Zero *runtime* dependencies is the rule, and it is intact — @types/node types the server half (node:http, Buffer) so `pnpm build` can emit its declarations. Nothing is installed to run the thing.",
 	"devDependencies": {
 		"@mono/configs": "workspace:*",
+		"@types/node": "^26",
 		"happy-dom": "^20.11.1",
 		"typescript": "latest",
 		"vite": "latest",

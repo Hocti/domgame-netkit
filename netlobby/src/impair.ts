@@ -1,6 +1,6 @@
-import type { VirtualClock } from './clock';
-import type { Rng } from './rng';
-import type { SendMode } from './types';
+import type { Clock } from './clock.ts';
+import type { Rng } from './rng.ts';
+import type { SendMode } from './types.ts';
 
 /**
  * How bad one directed link is. Applied per (from → to) pair and per direction, because the
@@ -43,8 +43,20 @@ export type PresetName = keyof typeof PRESETS;
 type LinkState = {
 	/** Current jitter offset — a random walk, so consecutive packets are correlated like real ones. */
 	jitter: number;
-	/** Latest scheduled arrival on the reliable path, used to keep that path strictly in order. */
+	/** Latest scheduled arrival on the reliable path — arrival times only ever move forward. */
 	lastReliableAt: number;
+	/**
+	 * Reliable deliveries awaiting their due time, in send order.
+	 *
+	 * Ordering is enforced *here* rather than by the scheduler, and that distinction matters. The
+	 * obvious implementation — compute a monotonically increasing arrival time and hand each one
+	 * to `setTimeout` — quietly breaks under a real clock: the delay handed to the timer is
+	 * `arrival - now`, and `now` drifts forward between calls, so a later packet can end up with a
+	 * *shorter* delay and overtake an earlier one. That produced exactly one out-of-order reliable
+	 * packet in 120 under a lossy preset, which is the kind of bug that would surface much later
+	 * as an unexplainable desync.
+	 */
+	queue: { at: number; deliver: () => void }[];
 };
 
 /**
@@ -67,11 +79,13 @@ export class Impairer {
 	/** Applies to every link that has no override. */
 	base: LinkImpair;
 
-	constructor(
-		private readonly clock: VirtualClock,
-		private readonly rng: Rng,
-		base: LinkImpair = PERFECT
-	) {
+	private readonly clock: Clock;
+	private readonly rng: Rng;
+
+	// Plain assignments, not parameter properties — see the note in server/wsframe.ts.
+	constructor(clock: Clock, rng: Rng, base: LinkImpair = PERFECT) {
+		this.clock = clock;
+		this.rng = rng;
 		this.base = { ...base };
 	}
 
@@ -121,19 +135,39 @@ export class Impairer {
 			return true;
 		}
 
-		// Reliable: a "lost" packet costs a retransmit round trip rather than vanishing...
+		// Reliable: a "lost" packet costs a retransmit round trip rather than vanishing. The delay
+		// is cumulative by design — everything queued behind it waits too, which is precisely the
+		// head-of-line blocking a reliable stream really has.
 		if (this.rng.chancePct(im.lossPct)) delay += Math.max(1, im.latencyMs) * 2;
-		// ...and nothing may ever arrive before something sent earlier on the same link.
-		const at = Math.max(this.clock.now() + delay, st.lastReliableAt);
+		const now = this.clock.now();
+		const at = Math.max(now + delay, st.lastReliableAt);
 		st.lastReliableAt = at;
-		this.clock.at(at - this.clock.now(), deliver);
+		const item = { at, deliver };
+		st.queue.push(item);
+		this.clock.at(at - now, () => this.drainThrough(st, item));
 		return true;
+	}
+
+	/**
+	 * Deliver the queue up to and including `item`, oldest first.
+	 *
+	 * Keyed on the item rather than on a time comparison, which is the second half of the ordering
+	 * story. Comparing `queue[0].at <= now` looks equivalent and is not: a real timer may fire a
+	 * fraction of a millisecond early, the comparison then rejects its own item, and the queue
+	 * stalls until some later timer happens to sweep it up — with the last packet never arriving
+	 * at all. Every item is guaranteed delivery by its own timer this way, and anything still
+	 * ahead of it goes first.
+	 */
+	private drainThrough(st: LinkState, item: LinkState['queue'][number]): void {
+		const i = st.queue.indexOf(item);
+		if (i < 0) return; // an earlier timer already swept this one up
+		for (const d of st.queue.splice(0, i + 1)) d.deliver();
 	}
 
 	private linkState(from: string, to: string): LinkState {
 		const k = key(from, to);
 		let st = this.links.get(k);
-		if (!st) this.links.set(k, (st = { jitter: 0, lastReliableAt: 0 }));
+		if (!st) this.links.set(k, (st = { jitter: 0, lastReliableAt: 0, queue: [] }));
 		return st;
 	}
 }

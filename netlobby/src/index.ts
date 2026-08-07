@@ -1,7 +1,12 @@
 export * from './types';
+export { BaseLobby } from './baseLobby';
 export { Emitter } from './emitter';
+export { RoomDirectory, type Notice } from './rooms';
+export * from './ws/protocol';
 export { Rng, type RngState } from './rng';
-export { VirtualClock, type Task } from './clock';
+export { VirtualClock, RealClock, type Clock, type Task } from './clock';
 export { Impairer, PERFECT, PRESETS, type LinkImpair, type PresetName } from './impair';
 export { LoopbackHub, type LoopbackHubOpts } from './loopback/hub';
 export { LoopbackLobby } from './loopback/lobby';
+export { WsLobby, type WsLobbyOpts, type WsLobbyRtcOpts } from './ws/lobby';
+export { RtcMesh, type RtcFactory, type RtcLink, type RtcMeshOpts } from './rtc/mesh';

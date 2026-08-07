@@ -90,10 +90,17 @@ export function runConformance(makeHarness: () => Promise<Harness> | Harness): v
 
 				const all = await b!.listRooms();
 				expect(all.some((r) => r.data.mode === 'pong')).toBe(true);
+				expect(all.find((r) => r.data.mode === 'pong')?.joinable).toBe(true);
 
 				expect(await b!.listRooms({ filters: [{ key: 'mode', value: 'pong' }] })).toHaveLength(1);
 				expect(await b!.listRooms({ filters: [{ key: 'mode', value: 'chess' }] })).toHaveLength(0);
 				expect(await b!.listRooms({ filters: [{ key: 'v', value: '1', cmp: 'gt' }] })).toHaveLength(1);
+				expect(await b!.listRooms({ filters: [{ key: 'mode', value: 'chess', cmp: 'ne' }] })).toHaveLength(1);
+				expect(await b!.listRooms({ filters: [{ key: 'v', value: '3', cmp: 'lt' }] })).toHaveLength(1);
+				expect(await b!.listRooms({ filters: [{ key: 'v', value: '3', cmp: 'lt' }, { key: 'mode', value: 'chess' }] })).toHaveLength(0);
+				// A key nobody wrote: 'eq'/'ne' compare against undefined, 'lt'/'gt' never match it.
+				expect(await b!.listRooms({ filters: [{ key: 'nope', value: 'x', cmp: 'ne' }] })).toHaveLength(1);
+				expect(await b!.listRooms({ filters: [{ key: 'nope', value: '1', cmp: 'gt' }] })).toHaveLength(0);
 			});
 		});
 
@@ -182,9 +189,20 @@ export function runConformance(makeHarness: () => Promise<Harness> | Harness): v
 				// A transport with no unreliable channel silently upgrades rather than failing —
 				// slower, never broken — so assert against what the caps promised.
 				const expectedMode = a!.caps.unreliable ? 'unreliable' : 'reliable';
-				expect(atB().map((m) => [...m.data])).toEqual([[1, 2, 3], [9]]);
-				expect(atB()[0]!.from).toBe(a!.self!.id);
-				expect(atB()[1]!.mode).toBe(expectedMode);
+				const reliableAtB = atB().filter((m) => m.ch === Ch.control);
+				const unreliableAtB = atB().filter((m) => m.ch === Ch.input);
+
+				// Both arrive, but **the order between them is deliberately not asserted**. The two
+				// modes are two lanes, and no transport here promises ordering across them: on Steam
+				// they are separate channels, and on the hybrid transport the unreliable one is a
+				// direct datachannel while the reliable one goes via the relay — so the later packet
+				// routinely lands first, by an entire server hop. A suite that pinned this would be
+				// pinning an accident of the single-socket adapters, and would fail the moment a
+				// transport got the fast lane it was designed for.
+				expect(reliableAtB.map((m) => [...m.data])).toEqual([[1, 2, 3]]);
+				expect(unreliableAtB.map((m) => [...m.data])).toEqual([[9]]);
+				expect(reliableAtB[0]!.from).toBe(a!.self!.id);
+				expect(unreliableAtB[0]!.mode).toBe(expectedMode);
 				expect(atC().map((m) => [...m.data])).toEqual([[9]]);
 				// 'all' means everyone else — echoing to the sender would double every input.
 				expect(backAtA()).toHaveLength(0);

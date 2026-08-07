@@ -43,6 +43,16 @@ export const Ch = {
 	bulk: 2,
 } as const;
 
+/**
+ * Two lanes: `reliable` is slow and certain, `unreliable` is fast and lossy.
+ *
+ * **There is no ordering between them.** Sending reliably and then unreliably says nothing about
+ * which arrives first, and adapters routinely deliver the second one first — Steam carries them
+ * on separate channels, and the hybrid WebSocket+WebRTC transport puts the unreliable lane on a
+ * direct datachannel while the reliable one still goes through the relay, so the later packet
+ * beats the earlier one by a whole server hop. Order holds *within* a lane and channel, and code
+ * that needs one packet to be seen after another must put both on the same one.
+ */
 export type SendMode = 'reliable' | 'unreliable';
 
 /** A specific peer, or every other member of the room. */
@@ -85,10 +95,12 @@ export type RoomBrief = {
 	name: string;
 	memberCount: number;
 	maxMembers: number;
+	/** Whether the host currently accepts new members. List rows must not guess from metadata. */
+	joinable: boolean;
 	data: Readonly<Record<string, string>>;
 };
 
-export type RoomDetail = Omit<RoomBrief, 'memberCount'> & {
+export type RoomDetail = Omit<RoomBrief, 'memberCount' | 'joinable'> & {
 	members: readonly MemberInfo[];
 	hostId: PeerId;
 	/** False once the host locks the room (match in progress). */

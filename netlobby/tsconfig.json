@@ -1,6 +1,11 @@
 {
 	"extends": "./tsconfig.base.json",
 	"compilerOptions": {
+		// The dev server is run straight from source by node and bun, and node's native ESM
+		// needs explicit extensions. Files on that path import each other as "./x.ts";
+		// rewriteRelativeImportExtensions turns those back into ".js" on emit.
+		"allowImportingTsExtensions": true,
+		"rewriteRelativeImportExtensions": true,
 		"outDir": "dist",
 		"rootDir": ".",
 		"declaration": false

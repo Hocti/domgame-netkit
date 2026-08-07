@@ -1,20 +1,14 @@
-import { Emitter } from '../emitter';
+import { BaseLobby } from '../baseLobby';
 import {
 	NetError,
 	type Channel,
 	type CreateRoomOpts,
 	type INetLobby,
-	type LeaveReason,
 	type ListRoomsOpts,
-	type MemberInfo,
 	type NetCaps,
 	type NetErrorInfo,
-	type NetEventName,
-	type NetEvents,
 	type NetMessage,
-	type Off,
 	type PeerId,
-	type PeerState,
 	type RoomBrief,
 	type RoomDetail,
 	type RoomId,
@@ -22,40 +16,30 @@ import {
 	type SendMode,
 	type SendTarget,
 } from '../types';
+import type { S2CEvent } from '../ws/protocol';
 import type { LoopbackHub } from './hub';
 
 /**
- * One machine's view of a {@link LoopbackHub} world. Everything public here is the plain
- * {@link INetLobby} contract; the `_`-prefixed methods are how the hub pushes state in and are
- * not part of the interface.
- *
- * Ordering guarantee worth relying on in tests: the room snapshot is applied *before* the events
- * that describe the change, so inside a `memberJoin` handler `lobby.room` already contains the
- * new member. A real transport has to offer the same, or every UI ends up re-querying.
+ * One machine's view of a {@link LoopbackHub} world. Everything public is the plain
+ * {@link INetLobby} contract; the `_`-prefixed methods are how the hub pushes state in.
  */
-export class LoopbackLobby implements INetLobby {
-	private readonly ev = new Emitter<NetEvents>();
-	private _self: SelfInfo | null = null;
-	private _room: RoomDetail | null = null;
-	private disposed = false;
+export class LoopbackLobby extends BaseLobby implements INetLobby {
+	readonly id: PeerId;
+	private readonly hub: LoopbackHub;
+	private readonly name: string;
+	private readonly avatarUrl?: string;
 
-	constructor(
-		private readonly hub: LoopbackHub,
-		readonly id: PeerId,
-		private readonly name: string,
-		private readonly avatarUrl?: string
-	) {}
+	// Plain assignments, not parameter properties — see the note in server/wsframe.ts.
+	constructor(hub: LoopbackHub, id: PeerId, name: string, avatarUrl?: string) {
+		super();
+		this.hub = hub;
+		this.id = id;
+		this.name = name;
+		this.avatarUrl = avatarUrl;
+	}
 
 	get caps(): NetCaps {
 		return this.hub.caps;
-	}
-
-	get self(): SelfInfo | null {
-		return this._self;
-	}
-
-	get room(): RoomDetail | null {
-		return this._room;
 	}
 
 	async init(): Promise<SelfInfo> {
@@ -66,11 +50,8 @@ export class LoopbackLobby implements INetLobby {
 
 	dispose(): void {
 		if (this.disposed) return;
-		this.disposed = true;
 		this.hub.detach(this.id);
-		this._room = null;
-		this._self = null;
-		this.ev.clear();
+		this.teardown();
 	}
 
 	//rooms=========================================================================
@@ -91,9 +72,8 @@ export class LoopbackLobby implements INetLobby {
 		return this.guard(() => this.hub.joinRoom(this.id, id));
 	}
 
-	async leaveRoom(): Promise<void> {
-		this.assertLive();
-		this.hub.leaveRoom(this.id, 'quit');
+	leaveRoom(): Promise<void> {
+		return this.guard(() => this.hub.leaveRoom(this.id));
 	}
 
 	//shared state==================================================================
@@ -129,7 +109,7 @@ export class LoopbackLobby implements INetLobby {
 		} catch (e) {
 			// Documented contract: `send` is fire-and-forget, so a failure is an `error` event
 			// rather than an exception nobody is positioned to catch on a 60 Hz code path.
-			this._error(e instanceof NetError ? e.toInfo() : { code: 'transport', message: String(e), fatal: false });
+			this.emitError(e instanceof NetError ? e.toInfo() : { code: 'transport', message: String(e), fatal: false });
 		}
 	}
 
@@ -140,51 +120,18 @@ export class LoopbackLobby implements INetLobby {
 		return this._room?.id ?? null;
 	}
 
-	on<K extends NetEventName>(ev: K, cb: (payload: NetEvents[K]) => void): Off {
-		return this.ev.on(ev, cb);
-	}
-
 	//hub-facing (not part of INetLobby)============================================
 
-	_roomSnapshot(room: RoomDetail | null): void {
-		if (this.disposed) return;
-		this._room = room;
+	_apply(room: RoomDetail | null | undefined, events: readonly S2CEvent[]): void {
+		this.apply(room, events);
 	}
 
 	_message(m: NetMessage): void {
-		if (!this.disposed) this.ev.emit('message', m);
-	}
-
-	_memberJoin(m: MemberInfo): void {
-		if (!this.disposed) this.ev.emit('memberJoin', m);
-	}
-
-	_memberLeave(id: PeerId, reason: LeaveReason): void {
-		if (!this.disposed) this.ev.emit('memberLeave', { id, reason });
-	}
-
-	_roomDataChanged(data: Readonly<Record<string, string>>): void {
-		if (!this.disposed) this.ev.emit('roomDataChanged', data);
-	}
-
-	_memberDataChanged(m: MemberInfo): void {
-		if (!this.disposed) this.ev.emit('memberDataChanged', m);
-	}
-
-	_hostChanged(id: PeerId): void {
-		if (!this.disposed) this.ev.emit('hostChanged', { id });
-	}
-
-	_peerState(id: PeerId, state: PeerState, rttMs?: number): void {
-		if (!this.disposed) this.ev.emit('peerState', { id, state, rttMs });
-	}
-
-	_roomClosed(reason: LeaveReason): void {
-		if (!this.disposed) this.ev.emit('roomClosed', { reason });
+		this.emitMessage(m);
 	}
 
 	_error(info: NetErrorInfo): void {
-		if (!this.disposed) this.ev.emit('error', info);
+		this.emitError(info);
 	}
 
 	//internals=====================================================================

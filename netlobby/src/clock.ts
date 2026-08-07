@@ -1,6 +1,43 @@
 export type Task = () => void;
 
 /**
+ * The two-method surface everything scheduling-related depends on. It exists so the impairment
+ * engine can serve both worlds without knowing which it is in: unit tests drive a virtual clock
+ * where a 250 ms link costs no real time, and the dev server drives a real one. One engine, so a
+ * scenario tuned by hand in a browser reproduces exactly in a test.
+ */
+export interface Clock {
+	now(): number;
+	at(delayMs: number, fn: Task): void;
+}
+
+/** Wall-clock implementation, for the dev server. */
+export class RealClock implements Clock {
+	private timers = new Set<ReturnType<typeof setTimeout>>();
+	private stopped = false;
+
+	now(): number {
+		return Date.now();
+	}
+
+	at(delayMs: number, fn: Task): void {
+		if (this.stopped) return;
+		const t = setTimeout(() => {
+			this.timers.delete(t);
+			fn();
+		}, Math.max(0, delayMs));
+		this.timers.add(t);
+	}
+
+	/** Cancel everything pending — without this a shutting-down server keeps the process alive. */
+	stop(): void {
+		this.stopped = true;
+		for (const t of this.timers) clearTimeout(t);
+		this.timers.clear();
+	}
+}
+
+/**
  * A virtual clock. Time only moves when a scheduled task is due, so a ten-minute match with a
  * 250 ms link plays out in milliseconds of real time — and plays out *identically* every run,
  * which is the point. Wall-clock tests of netcode are slow and flaky; these are neither.
@@ -19,7 +56,7 @@ export type Task = () => void;
  * Pass `{ auto: false }` for the opposite need — a rollback test that wants to step time by hand
  * and inspect the world between steps.
  */
-export class VirtualClock {
+export class VirtualClock implements Clock {
 	private t = 0;
 	private seq = 0;
 	/** Kept sorted by (at, seq); seq breaks ties so same-instant tasks stay FIFO. */

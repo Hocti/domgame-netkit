@@ -4,7 +4,7 @@ Transport-agnostic **lobby + peer-to-peer messaging** for netplay, plus an in-pr
 adapter** that makes network conditions a unit test.
 
 Zero runtime dependencies. Your game talks to `INetLobby`; which transport is underneath (Steam,
-a WebSocket relay, WebRTC one day) is a startup decision, not a code change.
+a WebSocket relay, a WebRTC mesh, or the two at once) is a startup decision, not a code change.
 
 ```ts
 import { LoopbackHub, Ch } from 'netlobby';
@@ -119,6 +119,123 @@ clock.runAll();    // or drain everything
 
 ---
 
+## The hybrid transport: WebSocket + WebRTC
+
+`WsLobby` takes an optional `rtc` block. With it, the same object becomes a two-lane transport:
+
+```ts
+const lobby = new WsLobby('wss://relay.example.com', {
+	name: 'peter',
+	rtc: { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] },
+});
+```
+
+| | carried by |
+| --- | --- |
+| `reliable` | always the WebSocket — ordered, never lost, head-of-line blocks |
+| `unreliable` | an `RTCDataChannel` **to the peers that have one**, the WebSocket to everyone else |
+
+The signalling travels over the same socket, so there is no second server to run and no second
+address to configure. Once a channel opens, that peer's `unreliable` traffic stops passing through
+the server entirely.
+
+**Nothing above the transport is told which wire it got.** The game asks for one of two lanes —
+slow and certain, or fast and lossy — exactly as it does on Steam. A room can be half direct and
+half relayed, and can change halfway through a match; that is the ordinary state of a mesh on the
+real internet, and no code above this line has a case for it.
+
+### What "fallback" actually means here
+
+A significant fraction of players sit behind a NAT that STUN cannot punch through. Without a TURN
+server those peers cannot have a direct path — and that is not an error to report. Every failure
+resolves to the same observable thing: the link goes to `'none'`, the next `unreliable` send takes
+the socket, and nobody is told. Attempts have a deadline (8 s by default) because ICE will sit in
+`checking` for far longer than a match can wait.
+
+`caps.unreliable` is true the moment `rtc` is *asked for*, not when a channel opens. `caps` is read
+once, to size things like a redundant-input budget, and a link can be direct then and relayed a
+minute later. Over-budgeting costs a little bandwidth; under-budgeting drops inputs. Only one of
+those is recoverable.
+
+`caps.topology` stays `'relay'`, for the same reason in the other direction: a *partial* mesh must
+not describe itself as a mesh, or the one optimisation that reads it — having a peer forward
+another peer's packet — becomes a detour for every relayed pair.
+
+For a diagnostics overlay, `lobby.linkOf(peerId)` and `lobby.onLink(cb)` report the current lane
+per peer. Deliberately outside `INetLobby`: Steam cannot answer this, and nothing may *behave*
+differently based on it.
+
+---
+
+## Being the server
+
+`server/create.ts` is the server as a library, so an application can host rather than connect:
+
+```ts
+import { createNetlobbyServer } from 'netlobby/server';
+
+const server = await createNetlobbyServer({ port: 0, host: '0.0.0.0', honest: true, control: false });
+console.log(server.url); // ws://0.0.0.0:54123 — hand this to the other players
+await server.close();
+```
+
+Same code as `server/main.ts` runs, so a game tested against a locally hosted room is tested
+against production. A desktop build already carries a node runtime, which makes this a LAN game
+that works with the internet unplugged, and a match nobody has to deploy anything for.
+`packages/electron_shell` in the consuming repo wires it to an IPC call and starts it only when a
+player asks — a listening socket is not something to open at launch.
+
+> **On hosting the relay itself:** it needs a long-lived WebSocket, so a serverless platform whose
+> functions are request-scoped (Vercel's included) cannot run it. Anything that gives you a
+> persistent process — a VM, Fly, Render, Railway — or Cloudflare's Durable Objects can.
+
+---
+
+## The dev server
+
+A WebSocket relay that pretends to be a UDP mesh, with a control page for breaking it on purpose.
+
+```bash
+bun server/main.ts              # or: node server/main.ts   (pnpm serve / pnpm serve:bun)
+node server/main.ts --port 8787 --preset bad --seed repro-42
+node server/main.ts --honest    # public relay: no impairment, no control page
+```
+
+Runs **straight from source on node 24+ and on bun, with no dependencies and no build step** —
+the point being that someone can download the folder onto a bare machine and host their own.
+Open `http://localhost:8787/` for the control page: presets, per-link sliders, live rooms, and
+per-peer **kill** / **freeze**.
+
+> **freeze is the valuable one.** It keeps the socket open and stops all traffic — a hung machine
+> or a pulled cable. Only that exercises the netcode's timeout path; a killed peer announces
+> itself, so it never does.
+
+### Why a TCP server pretends to lose packets
+
+Everything really travels over WebSocket, so nothing is ever truly lost. The point is the
+opposite of realism: the game must be developed against a transport that behaves like the one it
+ships on. In dev mode the server reports `unreliable: true` and drops, reorders and duplicates
+anything sent unreliably, exactly as Steam's UDP path would. `--honest` stops pretending —
+`unreliable: false`, no impairment — which is what a public relay should be, and makes the
+netcode take its reliable-only path for real.
+
+### Two runtimes, two socket paths
+
+| | WebSocket | why |
+| --- | --- | --- |
+| node | hand-rolled RFC 6455 in `server/wsframe.ts` | keeps the dependency count at zero |
+| bun | bun's native server (`server/bunws.ts`) | bun's `node:http` does not flush raw writes on an upgraded socket, so the hand-rolled path completes the handshake and then goes nowhere |
+
+Everything above the socket — rooms, relay, impairment — is one shared implementation, and
+`RoomDirectory` is shared with the in-process adapter too. Only the bottom inch differs.
+
+> Files reachable from `server/main.ts` stay inside node's **strip-only** TypeScript subset: no
+> parameter properties, and relative imports carry explicit `.ts` extensions
+> (`rewriteRelativeImportExtensions` turns them back into `.js` on emit). Step outside it and the
+> server still works under bun and vitest while silently breaking under node.
+
+---
+
 ## Conformance suite
 
 `test/conformance.ts` exports `runConformance(makeHarness)` — **one suite, every adapter**. Almost
@@ -154,17 +271,20 @@ contract differs".
 | --- | --- |
 | interface, types, capabilities | done |
 | loopback adapter + impairment + virtual clock | done |
-| conformance suite | done (37 assertions, two worlds) |
-| WebSocket dev server + browser demo | next |
-| Steam adapter | lives in the consuming repo — it must share one `steamworks.js` instance with the rest of the app |
-| WebRTC adapter | reserved; needs a signalling directory before `caps.listRooms` can be true |
+| WebSocket dev server + control page (node & bun) | done |
+| conformance suite | done — 106 tests, run against **five** worlds |
+| WebRTC fast lane + automatic relay fallback | done — `new WsLobby(url, { rtc: {} })` |
+| embeddable server (`netlobby/server`) | done |
+| browser demo page | next |
+| Steam adapter | lives in the consuming repo — it must share one `steamworks-ffi-node` instance with the rest of the app |
 
 ## Scripts
 
 ```bash
-pnpm test        # conformance + impairment + clock
+pnpm test        # conformance ×5 worlds + rtc fallback + impairment + framing + clock
 pnpm typecheck
 pnpm build       # dist/netlobby.mjs + .iife.js + dist/types
+pnpm serve       # dev server on node   (pnpm serve:bun for bun)
 ```
 
 MIT © hocti

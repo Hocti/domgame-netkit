@@ -1,0 +1,75 @@
+# netlobby — agent notes
+
+Transport-agnostic lobby + P2P messaging. See [README.md](README.md) for the API and the design
+reasoning; this file is only the things that will bite you.
+
+## Layout
+
+```
+src/types.ts        INetLobby, NetCaps, events, errors — the contract
+src/rooms.ts        RoomDirectory — room rules, shared by BOTH transports
+src/baseLobby.ts    view + emitter + the snapshot-before-events ordering rule
+src/impair.ts       network simulation (per directed link, seeded)
+src/rtc/mesh.ts     the fast lane: one unreliable datachannel per peer, signalling injected
+src/clock.ts        VirtualClock (tests) and RealClock (server), behind one Clock interface
+src/loopback/       in-process adapter
+src/ws/             wire protocol + WsLobby client (relay, plus the optional RTC fast lane)
+server/             create.ts is the server as a library; main.ts is the CLI over it
+                    wsframe (node) | bunws (bun) | hub | control.html
+test/conformance.ts ONE suite, run against every adapter
+```
+
+## Traps
+
+1. **Node runs `.ts` strip-only.** No parameter properties (`constructor(private x)`), no enums,
+   and relative imports need explicit `.ts` extensions. Vitest uses esbuild and hides all of it —
+   breakage only appears when a file is run directly. **Every file reachable from
+   `server/main.ts` must stay in that subset.** `rewriteRelativeImportExtensions` in the
+   tsconfigs turns the `.ts` specifiers back into `.js` on emit.
+2. **Bun's `node:http` does not flush raw writes on an upgraded socket.** The handshake looks
+   like it succeeded and then nothing arrives. That is why there are two socket backends behind
+   `WsLike` (`server/conn.ts`) instead of one.
+3. **Ordering must be structural, not timing-based.** The reliable path keeps a per-link queue and
+   each timer delivers *through its own item*. Computing monotonic arrival times and handing them
+   to `setTimeout` looks equivalent and is not: a real clock drifts between the calculation and
+   the call, so a later packet can get a shorter delay and overtake.
+4. **Size limits follow the mode the caller asked for**, even where the transport upgrades
+   unreliable → reliable. A budget you can only exceed in production is no budget.
+5. **`send()` copies its payload.** The interface promises callers may reuse one scratch buffer
+   every frame; a delayed packet holding a live view would deliver whatever was written next.
+6. **There is no ordering between `reliable` and `unreliable`.** They are two lanes. With the RTC
+   fast lane on, the unreliable one skips the server, so a packet sent second routinely arrives
+   first — by a whole hop. The conformance suite used to assert the opposite; it was asserting an
+   accident of the single-socket adapters.
+7. **A broadcast must not go down both wires.** `send('all', …)` addresses each peer individually
+   once a mesh exists, or every direct peer receives every input twice — harmless-looking in a
+   chat log, a desync in a rollback netcode.
+8. **`caps.unreliable` follows the *request*, not the connection.** True as soon as `rtc` is asked
+   for, because caps are read once and links change during a match. `caps.topology` stays
+   `'relay'`: a partial mesh is not a mesh.
+
+## Rules
+
+- **Zero runtime dependencies.** An adapter for a new transport should depend on this and nothing
+  else, and the dev server should run on a bare machine with no install.
+- **Never `Math.random()` in the impairment path** — every random decision comes from the seeded
+  `Rng`, so a bad case is replayable from its seed.
+- **Room rules live only in `RoomDirectory`.** If a behaviour differs between loopback and the
+  WebSocket server, that is a bug in one of the transports, not a feature.
+- **Add an adapter → write a `Harness` and run `runConformance`.** Anything the suite checks is
+  the contract; anything it does not check is where two adapters will quietly disagree.
+- **A direct path that cannot exist is not an error.** No TURN server ships here, so the pairs
+  behind a symmetric NAT are *expected* to fall back to the relay. Nothing about that reaches the
+  game — not an `error` event, not a cap change. `test/rtc.test.ts` asserts the silence.
+- **`test/fakeRtc.ts`, not a real `RTCPeerConnection`.** The suite runs headless in node. What the
+  fake is for is `block()` (this pair never connects) and `cut()` (an open channel dies), because
+  those are the two cases a happy-path mock would never produce and a player will.
+
+## Commands
+
+```bash
+pnpm test            # 106 tests: conformance ×5 worlds, rtc fallback, impairment, framing, clock
+pnpm serve           # dev server (node)      → http://localhost:8787/ control page
+pnpm serve:bun       # dev server (bun)
+pnpm build           # dist/netlobby.mjs + .iife.js + dist/server.{mjs,cjs} + dist/types
+```
