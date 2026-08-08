@@ -1,6 +1,6 @@
-// The one contract this whole package rests on. Deliberately not `packages/modelstategame`'s own
-// `StateGame` — this package lives under `libs/`, and `libs/` may not import `packages/` (see
-// `docs/NEXT_STEPS.md`'s locked decisions). Matching `StateGame`'s method names/shapes exactly is
+// The one contract this whole package rests on. Deliberately not `modelstategame`'s own
+// `StateGame`: keeping the structural seam avoids coupling two independently useful libraries.
+// Matching `StateGame`'s method names/shapes exactly is
 // what lets a game already built on `StateGame` (`PongGame`, for one) satisfy this interface
 // structurally, with no wrapper class — the game wires the two together, this package never
 // imports the game's own base class.

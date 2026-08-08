@@ -74,7 +74,7 @@ export class RollbackSession<S, I> {
 	private readonly predict: PredictFn<I>;
 	private readonly inputsEqual: (a: I, b: I) => boolean;
 
-	private readonly baseState: S;
+	private baseState: S;
 	private currentFrame: number;
 
 	/** Seats declared gone at runtime (a disconnect) — held like a dropped/CPU seat from here on:
@@ -157,7 +157,34 @@ export class RollbackSession<S, I> {
 	 * been simulated yet.
 	 */
 	stateAt(frame: number): S | undefined {
+		if (frame === this.startFrame) return this.baseState;
 		return this.history.get(frame)?.state;
+	}
+
+	/**
+	 * Replace one retained confirmed state, then deterministically replay the already-buffered
+	 * inputs to the former speculative tip. This is the recovery half of a network checkpoint:
+	 * no input row is discarded and no additional controller sample is taken.
+	 *
+	 * Returns `undefined` when the checkpoint has already aged out or names a future frame. The
+	 * caller can then request a newer checkpoint instead of pretending a partial replay worked.
+	 */
+	recoverFrom(frame: number, state: S): S | undefined {
+		if (!Number.isSafeInteger(frame) || frame < this.startFrame || frame > this.currentFrame) return undefined;
+		const at = frame === this.startFrame ? undefined : this.history.get(frame);
+		if (frame !== this.startFrame && !at) return undefined;
+
+		if (frame === this.startFrame) this.baseState = state;
+		else this.history.set(frame, { ...at!, state });
+		this.sim.restore(state);
+		let recovered = state;
+		for (let f = frame + 1; f <= this.currentFrame; f++) {
+			const { row, predicted } = this.assembleRow(f);
+			recovered = this.sim.processFrame(row);
+			this.history.set(f, { state: recovered, usedInputs: row, wasPredicted: predicted });
+		}
+		this.evict();
+		return recovered;
 	}
 
 	/** A local seat's own input — always immediately "confirmed" from this session's point of

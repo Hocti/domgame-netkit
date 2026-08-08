@@ -3,9 +3,9 @@
 Small, transport-agnostic building blocks for deterministic multiplayer frame synchronization.
 It does not open sockets, run a simulation, choose a host, or know a game's input type.
 
-The first extracted surface is the redundant input packet used by both delay lockstep and
-rollback: a caller supplies a fixed-width codec for one input, and `framesync` packs recent frames
-under a caller-provided datagram byte limit.
+The package owns start/loading barriers, pulse/liveness/tuning, pairwise RTT exchange, opaque input
+relay envelopes, byte-budgeted redundant input packets, and confirmed checkpoint recovery. A
+caller supplies codecs, hashes, roster authority, and reliable/unreliable byte ports.
 
 ```ts
 import { encodeInputPacket, decodeInputPacket } from 'framesync';
@@ -33,3 +33,6 @@ const decoded = decodeInputPacket(packet, { codec, maxSlots: 4 });
 `decodeInputPacket` returns `undefined` for malformed bytes. Roster ownership is deliberately a
 caller concern: the packet codec validates slot indices and duplicates, then the session maps
 those slots against its current authoritative roster.
+
+See `docs/PROTOCOL.md` for wire formats and trust boundaries, `docs/API.md` for the public surface,
+and `docs/LIFECYCLE.md` for legal call order.

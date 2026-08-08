@@ -316,4 +316,30 @@ describe('RollbackSession', () => {
 		expect(session.stateAt(10)).toBeDefined();
 		expect(session.stateAt(1)).toBeUndefined(); // long past maxRollbackFrames + slack behind
 	});
+
+	it('recovers from a retained checkpoint and replays buffered inputs to the former tip', () => {
+		const sim = new Counter();
+		const session = new RollbackSession({
+			sim,
+			seats: 1,
+			startFrame: 0,
+			idleInput: IDLE,
+			isCpu: () => false,
+			maxRollbackFrames: 6,
+		});
+		const reference = new Counter();
+		let checkpoint!: CounterState;
+		for (let frame = 1; frame <= 5; frame++) {
+			session.setLocalInput(0, frame, frame);
+			session.advance();
+			const expected = reference.processFrame([frame]);
+			if (frame === 2) checkpoint = expected;
+		}
+
+		// Pretend this peer's retained state diverged while its confirmed input rows stayed valid.
+		const corrupt = { ...checkpoint, total: checkpoint.total + 1000 };
+		expect(session.recoverFrom(2, corrupt)?.total).not.toBe(reference.fullState!.total);
+		expect(session.recoverFrom(2, checkpoint)).toEqual(reference.fullState);
+		expect(sim.fullState).toEqual(reference.fullState);
+	});
 });
