@@ -58,9 +58,11 @@ async function waitFor(done: () => boolean, timeoutMs = 8000): Promise<void> {
 function wsHarness(opts: ServerHubOpts = {}): () => Promise<Harness> {
 	return async () => {
 		const { url, stop } = await startServer(opts);
+		const expectedCaps = new ServerHub(opts).caps;
 		const made: INetLobby[] = [];
 		return {
 			name: 'websocket',
+			expectedCaps,
 			async make(n) {
 				for (let i = 0; i < n; i++) {
 					const l = new WsLobby(url, { name: `p${i + 1}`, requestTimeoutMs: 4000 });

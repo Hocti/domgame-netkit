@@ -107,6 +107,20 @@ function rtcHarness(): () => Promise<Harness> {
 		const made: INetLobby[] = [];
 		return {
 			name: 'websocket + webrtc',
+			expectedCaps: {
+				listRooms: true,
+				roomMetadata: true,
+				invite: true,
+				kick: true,
+				transferHost: true,
+				hostAutoMigrate: true,
+				unreliable: true,
+				maxReliableBytes: 1024 * 1024,
+				maxUnreliableBytes: 1200,
+				nativeRtt: true,
+				maxMembers: 4,
+				topology: 'relay',
+			},
 			async make(n) {
 				for (let i = 0; i < n; i++) {
 					const name = `p${i + 1}`;

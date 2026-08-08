@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { Ch, type INetLobby, type NetEventName, type NetEvents } from '../src/index';
+import { Ch, type INetLobby, type NetCaps, type NetEventName, type NetEvents } from '../src/index';
 
 /**
  * One suite, every adapter.
@@ -14,6 +14,8 @@ import { Ch, type INetLobby, type NetEventName, type NetEvents } from '../src/in
  */
 export type Harness = {
 	name: string;
+	/** Exact post-init capability vector promised by this adapter configuration. */
+	expectedCaps: NetCaps;
 	/** `n` independent "machines", each already `init()`ed. */
 	make(n: number): Promise<INetLobby[]>;
 	/** Wait until nothing is in flight. Virtual time for loopback; a real delay for a socket. */
@@ -61,11 +63,13 @@ export function runConformance(makeHarness: () => Promise<Harness> | Harness): v
 		}
 
 		it('init reports a stable identity', async () => {
-			await withPeers(2, async ([a, b]) => {
+			await withPeers(2, async ([a, b], h) => {
 				expect(a!.self).not.toBeNull();
 				expect(a!.self!.id).toBeTruthy();
 				expect(a!.self!.id).not.toBe(b!.self!.id);
 				expect(a!.room).toBeNull();
+				expect(a!.caps).toEqual(h.expectedCaps);
+				expect(b!.caps).toEqual(h.expectedCaps);
 			});
 		});
 

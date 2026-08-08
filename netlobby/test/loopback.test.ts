@@ -14,6 +14,7 @@ function loopbackHarness(opts: LoopbackHubOpts = {}): Harness {
 	const hub = new LoopbackHub(opts);
 	return {
 		name: 'loopback',
+		expectedCaps: hub.caps,
 		async make(n) {
 			const out: INetLobby[] = [];
 			for (let i = 0; i < n; i++) {
