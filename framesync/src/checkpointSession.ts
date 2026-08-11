@@ -2,7 +2,17 @@ import { systemSessionClock, type SessionClock } from './clock.js';
 import type { ReliablePort, ReliableTarget, ValueCodec } from './startBarrier.js';
 import type { Tuning } from './pulseSession.js';
 
-export type CheckpointReason = 'periodic' | 'recovery' | 'pause' | 'load' | 'migration';
+/**
+ * Why a confirmed state is being published.
+ *
+ * `'recovery'` and `'resync'` are the two repairs, and the difference between them is *who moves*.
+ * A recovery is aimed at one machine that disagreed and leaves everyone else where they are — safe
+ * only where the receiver can replay its retained inputs back to its former tip. A resync is
+ * match-wide: the author re-founds its own timeline on the state it publishes, so every machine,
+ * the author included, lands on the same frame with the same input schedule. That is the one repair
+ * that cannot strand anybody, and it is what a stall that has gone on too long is answered with.
+ */
+export type CheckpointReason = 'periodic' | 'recovery' | 'resync' | 'pause' | 'load' | 'migration';
 
 export type ConfirmedCheckpoint<State> = {
 	frame: number;
@@ -74,6 +84,7 @@ export class CheckpointSession<State> {
 	private onRecoverCallback?: (checkpoint: ConfirmedCheckpoint<State>, reason: CheckpointReason) => void;
 	private onMismatchCallback?: (frame: number, mine: number, theirs: number) => void;
 	private onInvalidCallback?: (reason: string) => void;
+	private onRequestCallback?: (from: string, frame: number) => boolean;
 
 	constructor(options: CheckpointSessionOptions<State>) {
 		this.port = options.port;
@@ -108,12 +119,24 @@ export class CheckpointSession<State> {
 		onMismatch?: (frame: number, mine: number, theirs: number) => void;
 		onRecover: (checkpoint: ConfirmedCheckpoint<State>, reason: CheckpointReason) => void;
 		onInvalid?: (reason: string) => void;
+		/**
+		 * Host only: a peer has asked to be repaired. Return **true** to say the owner has answered
+		 * it — typically with a match-wide `'resync'` publish, which is the only answer that cannot
+		 * strand the asker (see {@link CheckpointReason}).
+		 *
+		 * Left unset, the fallback below replies privately with the newest retained checkpoint. That
+		 * is a frame in the *host's past* and the host does not move onto it, so the asker jumps
+		 * backwards alone; if it lands further back than the input packets still repeat, neither
+		 * machine can ever satisfy the other again.
+		 */
+		onRequest?: (from: string, frame: number) => boolean;
 	}): void {
 		this.stateAt = options.stateAt;
 		this.onMatchCallback = options.onMatch;
 		this.onMismatchCallback = options.onMismatch;
 		this.onRecoverCallback = options.onRecover;
 		this.onInvalidCallback = options.onInvalid;
+		this.onRequestCallback = options.onRequest;
 	}
 
 	/** Host publishes a confirmed snapshot. Pause/load/migration use this same entry point. */
@@ -147,9 +170,9 @@ export class CheckpointSession<State> {
 	receiveResult(from: string, data: Uint8Array): CheckpointReceiveResult {
 		const request = decodeRequest(data);
 		if (request) {
-			if (this.isHost && this.latest && from !== this.port.selfId) {
-				this.send(from, encodeCheckpoint('recovery', this.latest, this.codec));
-			}
+			if (!this.isHost || from === this.port.selfId) return 'ignored';
+			if (this.onRequestCallback?.(from, request.frame)) return 'ignored';
+			if (this.latest) this.send(from, encodeCheckpoint('recovery', this.latest, this.codec));
 			return 'ignored';
 		}
 		const decoded = decodeCheckpoint(data, this.codec);
@@ -297,7 +320,14 @@ function parse(data: Uint8Array): unknown {
 }
 
 function isReason(value: unknown): value is CheckpointReason {
-	return value === 'periodic' || value === 'recovery' || value === 'pause' || value === 'load' || value === 'migration';
+	return (
+		value === 'periodic' ||
+		value === 'recovery' ||
+		value === 'resync' ||
+		value === 'pause' ||
+		value === 'load' ||
+		value === 'migration'
+	);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
