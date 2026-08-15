@@ -41,6 +41,13 @@ export const Ch = {
 	control: 1,
 	/** Chat and anything large. Kept off {@link Ch.control} so a big payload cannot delay a barrier. */
 	bulk: 2,
+	/**
+	 * Voice. Its own lane for the same reason input has one: it is a steady unreliable stream
+	 * whose packets are worthless the moment they are late, and it must never be queued behind —
+	 * or ahead of — a barrier or a chat line. Off {@link Ch.bulk} in particular: a large payload
+	 * there would stall speech behind a file.
+	 */
+	voice: 3,
 } as const;
 
 /**

@@ -29,11 +29,11 @@ export class RoomDirectory {
 	private readonly rooms = new Map<RoomId, DirRoom>();
 	private nextRoom = 1;
 
-	private readonly opts: { maxMembers: number; roomIdPrefix?: string };
+	private readonly opts: { maxMembers: number; roomIdPrefix?: string; maxRooms?: number };
 
 	// Plain assignment, not a parameter property — see the note in server/wsframe.ts: node's
 	// strip-only TypeScript support rejects those, and this file is on the dev server's path.
-	constructor(opts: { maxMembers: number; roomIdPrefix?: string }) {
+	constructor(opts: { maxMembers: number; roomIdPrefix?: string; maxRooms?: number }) {
 		this.opts = opts;
 	}
 
@@ -97,6 +97,17 @@ export class RoomDirectory {
 		if (p.roomId) throw new NetError('already_in_room', 'leave the current room first');
 		if (opts.maxMembers < 1 || opts.maxMembers > this.opts.maxMembers) {
 			throw new NetError('unsupported', `maxMembers must be 1..${this.opts.maxMembers}`);
+		}
+		// A server hosting the room its own player is in wants exactly one, and wants that enforced
+		// *here* rather than by the UI in front of it — the UI only constrains the copy of the game
+		// that ships with it, and the socket is open to anything that can reach the port. With
+		// `maxRooms: 1`, a stranger who connects to a player's machine can join the room that is
+		// there and cannot open another beside it. See `ServerHubOpts.maxRooms`.
+		if (this.opts.maxRooms !== undefined && this.rooms.size >= this.opts.maxRooms) {
+			throw new NetError(
+				'unsupported',
+				this.opts.maxRooms === 1 ? 'this server hosts a single room' : `this server hosts at most ${this.opts.maxRooms} rooms`
+			);
 		}
 		const room: DirRoom = {
 			id: `${this.opts.roomIdPrefix ?? 'room'}-${this.nextRoom++}`,

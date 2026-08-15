@@ -319,6 +319,48 @@ describe('websocket transport specifics', () => {
 		await stop();
 	});
 
+	it('hosts a single room and refuses a second, when the server was started for one match', async () => {
+		// What a game hosting its own match runs (`maxRooms: 1`). The point of enforcing it on the
+		// server rather than in the game's UI is this test's second half: the refusal has to hold
+		// for a client that never saw that UI.
+		const { url, hub, stop } = await startServer({ maxRooms: 1 });
+		const host = new WsLobby(url, { name: 'host' });
+		const other = new WsLobby(url, { name: 'other' });
+		await host.init();
+		await other.init();
+
+		await host.createRoom({ name: 'the match', maxMembers: 4 });
+		expect(hub.snapshot().rooms).toHaveLength(1);
+
+		await expect(other.createRoom({ name: 'mine too', maxMembers: 4 })).rejects.toThrow(/single room/);
+		expect(hub.snapshot().rooms).toHaveLength(1);
+
+		// The one room is still there to be found and joined — a single-room server is not a
+		// closed one, it is a server with nothing to browse.
+		const rooms = await other.listRooms();
+		expect(rooms).toHaveLength(1);
+		await other.joinRoom(rooms[0]!.id);
+		expect(other.room?.members).toHaveLength(2);
+
+		host.dispose();
+		other.dispose();
+		await stop();
+	});
+
+	it('frees the single-room slot once that room is empty again', async () => {
+		// Otherwise a host that left could never host again without restarting the process.
+		const { url, hub, stop } = await startServer({ maxRooms: 1 });
+		const a = new WsLobby(url, { name: 'a' });
+		await a.init();
+		await a.createRoom({ name: 'first', maxMembers: 4 });
+		await a.leaveRoom();
+		await waitFor(() => hub.snapshot().rooms.length === 0);
+
+		await expect(a.createRoom({ name: 'second', maxMembers: 4 })).resolves.toBeDefined();
+		a.dispose();
+		await stop();
+	});
+
 	it('refuses a client speaking the wrong protocol version', async () => {
 		const { url, stop } = await startServer({});
 		const ws = new WebSocket(url);

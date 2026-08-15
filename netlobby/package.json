@@ -57,7 +57,7 @@
 	"//devDependencies": "Zero *runtime* dependencies is the rule, and it is intact — @types/node types the server half (node:http, Buffer) so `pnpm build` can emit its declarations. Nothing is installed to run the thing.",
 	"devDependencies": {
 		"@mono/configs": "workspace:*",
-		"@types/node": "^26",
+		"@types/node": "latest",
 		"happy-dom": "^20.11.1",
 		"typescript": "latest",
 		"vite": "latest",

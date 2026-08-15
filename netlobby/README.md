@@ -185,6 +185,17 @@ that works with the internet unplugged, and a match nobody has to deploy anythin
 `packages/electron_shell` in the consuming repo wires it to an IPC call and starts it only when a
 player asks — a listening socket is not something to open at launch.
 
+**`maxRooms: 1` is what a game hosting its own match wants.** The server exists to carry one room,
+so there is nothing to browse: a joiner lists, finds the only room, and goes straight into it. The
+cap belongs here rather than in the game's UI because the UI constrains only the copy of the game
+it ships with, and the socket is open to anything that can reach the port — with the cap, a
+stranger who connects can join the room that is there and cannot open another beside it. The slot
+frees when the room empties, so a host that left can host again without restarting.
+
+```ts
+const server = await createNetlobbyServer({ port: 0, honest: true, control: false, maxRooms: 1 });
+```
+
 > **On hosting the relay itself:** it needs a long-lived WebSocket, so a serverless platform whose
 > functions are request-scoped (Vercel's included) cannot run it. Anything that gives you a
 > persistent process — a VM, Fly, Render, Railway — or Cloudflare's Durable Objects can.

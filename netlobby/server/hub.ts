@@ -57,7 +57,7 @@ export class ServerHub {
 		this.opts = opts;
 		this.rng = new Rng(opts.seed ?? String(Date.now()));
 		this.impair = new Impairer(this.clock, this.rng, opts.impair ?? PERFECT);
-		this.dir = new RoomDirectory({ maxMembers: opts.maxMembers ?? 4 });
+		this.dir = new RoomDirectory({ maxMembers: opts.maxMembers ?? 4, maxRooms: opts.maxRooms });
 		const honest = opts.honest ?? false;
 		// A socket can die without ever firing `close` (a killed process, a dropped wifi card on a
 		// dev machine). Left alone that leaves a room nobody can rejoin, which §12.2 calls out as
@@ -462,6 +462,16 @@ export type ServerHubOpts = {
 	seed?: string;
 	impair?: LinkImpair;
 	maxMembers?: number;
+	/**
+	 * Cap on how many rooms may exist at once. Absent means no cap, which is what a relay wants.
+	 *
+	 * **`1` is the interesting value**, and it is what a game hosting its own match should pass:
+	 * the server exists to carry one room, so there is no room list to browse, a joiner goes
+	 * straight into the only room there is, and nobody who reaches the port can open a second one
+	 * beside it. Enforcing that in the game's UI instead would constrain only the copy of the game
+	 * that ships with it — the socket is open to anything.
+	 */
+	maxRooms?: number;
 	/** Public-relay mode: no pretending to be UDP, no impairment controls. */
 	honest?: boolean;
 	/** A public deployment may want room codes only, so the list cannot be scraped. */
