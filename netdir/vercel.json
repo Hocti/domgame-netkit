@@ -1,0 +1,12 @@
+{
+	"$schema": "https://openapi.vercel.sh/vercel.json",
+	"//": "Every path goes to the one handler: the router already owns its own route table (src/protocol.ts ROUTES), and splitting it across files here would give the deployment a second, silently different one.",
+	"rewrites": [{ "source": "/(.*)", "destination": "/api/index" }],
+	"functions": {
+		"api/index.ts": {
+			"//": "A directory request is a KV read and a JSON encode. The default memory is more than this needs, and the default 10s timeout is ten times it.",
+			"memory": 128,
+			"maxDuration": 10
+		}
+	}
+}
