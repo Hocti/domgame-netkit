@@ -78,16 +78,38 @@ export class ModelLibrary {
 		this.rawModelsPath[data.codeName] = path;
 	}
 
-	/** Resolve `modelId` and everything it depends on, then merge it. Cached after the first call. */
-	static async autoLoad(modelId: string, fromCodes: string[] = []): Promise<ModelBase> {
+	/**
+	 * Resolve `modelId` and everything it depends on, then merge it. Cached after the first call.
+	 *
+	 * `fromCodes` is the chain currently being resolved, and it is *checked* rather than merely
+	 * collected — otherwise a model that leads back to itself recurses until the stack dies, with a
+	 * `RangeError` naming nothing.
+	 *
+	 * **Meeting the chain again is an ordinary stop, not an error.** Two models naming each other in
+	 * `linkedCode` is normal and often unavoidable: a fighter spawns a projectile whose hit effect
+	 * belongs to the fighter. The visit already in progress will finish loading it, so this one
+	 * simply returns. A diamond never reaches here at all — the shared ancestor completes and is
+	 * cached before the second branch arrives.
+	 *
+	 * The one case that warns is a circular `extendCode`, because inheritance genuinely cannot be
+	 * resolved: something has to be the parent. Loading continues with what is on hand.
+	 */
+	static async autoLoad(modelId: string, fromCodes: string[] = [], via: 'extend' | 'link' = 'link'): Promise<ModelBase> {
 		const cached = this.processedModels[modelId];
 		if (cached) return cached;
 
 		const raw = this.rawModels[modelId];
 		if (!raw) throw new Error('rawModels not loaded: ' + modelId);
+
+		if (fromCodes.includes(modelId)) {
+			if (via === 'extend') {
+				console.warn(`circular extendCode, inheritance stops here: ${[...fromCodes, modelId].join(' -> ')}`);
+			}
+			return raw;
+		}
 		fromCodes.push(modelId);
 
-		if (raw.extendCode) await this.autoLoad(raw.extendCode, fromCodes);
+		if (raw.extendCode) await this.autoLoad(raw.extendCode, fromCodes, 'extend');
 		if (raw.join?.length) {
 			for (const jid of raw.join) {
 				// Throws if a joined file was never loaded — better here, naming the model, than
@@ -96,7 +118,7 @@ export class ModelLibrary {
 			}
 		}
 		if (raw.linkedCode) {
-			for (const lid of raw.linkedCode) await this.autoLoad(lid, fromCodes);
+			for (const lid of raw.linkedCode) await this.autoLoad(lid, fromCodes, 'link');
 		}
 
 		const processed = this.processRaw(raw);
@@ -122,10 +144,21 @@ export class ModelLibrary {
 		for (const m of models) await this.autoLoad(m);
 	}
 
-	/** Apply inheritance (`extendCode`) then file joining (`join`). */
+	/**
+	 * Apply inheritance (`extendCode`) then file joining (`join`).
+	 *
+	 * **Inheritance is transitive, and this is where that is decided.** The parent taken here is its
+	 * *processed* form — the one that has already absorbed its own parent — so a grandparent's
+	 * fields reach a grandchild. Taking the raw document instead (as this did) silently limited
+	 * inheritance to one level: in `character → basic_controllable → template_human`, the character
+	 * inherited only what `basic_controllable` literally wrote, and lost `phyCont` entirely.
+	 *
+	 * It works because {@link autoLoad} resolves `extendCode` **before** calling this, which is that
+	 * recursion's only purpose. The `rawModels` fallback covers a direct call that skipped it.
+	 */
 	static processRaw(raw: ModelBase): ModelBase {
 		if (raw.extendCode) {
-			const parent = this.rawModels[raw.extendCode];
+			const parent = this.processedModels[raw.extendCode] ?? this.rawModels[raw.extendCode];
 			if (!parent) throw new Error('extendCode not loaded: ' + raw.extendCode);
 			raw = ModelMerge(parent, raw);
 		}

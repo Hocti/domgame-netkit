@@ -24,15 +24,26 @@
 		"typecheck": "tsc --noEmit -p tsconfig.json",
 		"clean": "rm -rf dist .turbo"
 	},
-	"keywords": ["game", "state-machine", "deterministic", "simulation", "history"],
+	"keywords": [
+		"game",
+		"state-machine",
+		"deterministic",
+		"simulation",
+		"history"
+	],
 	"author": "hocti",
 	"license": "MIT",
-	"files": ["dist", "LICENSE", "README.md", "package.json"],
+	"files": [
+		"dist",
+		"LICENSE",
+		"README.md",
+		"package.json"
+	],
 	"dependencies": {
 		"eventemitter3": "^5.0.4"
 	},
 	"devDependencies": {
-		"@types/node": "^26",
+		"@types/node": "latest",
 		"typescript": "latest",
 		"vitest": "^4.1.10"
 	}

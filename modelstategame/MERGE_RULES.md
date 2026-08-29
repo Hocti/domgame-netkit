@@ -81,6 +81,23 @@ Control properties are deleted from the final result:
 
 These are merge directives only and don't appear in the processed model.
 
+## Chains: inheritance is transitive
+
+`deepMerge()` combines exactly two documents, but `extendCode` chains are any depth, and
+`autoLoad()` walks one **parent first**: it resolves the parent, caches the parent's *result*, and
+merges the child onto that. So in
+
+```
+template_human  ->  basic_controllable  ->  alice
+```
+
+`alice` carries everything `template_human` stated, even for fields `basic_controllable` never
+mentions. The nearer document always wins over the further one.
+
+Control flags apply **once, at the join they are written on**, and are stripped from the result (see
+Merge Cleanup) — so a `replace: true` on `basic_controllable` hides `template_human` from `alice`
+as well, without going on to hide `basic_controllable` itself.
+
 ## Merge Order
 
 When multiple models combine via `join`:
