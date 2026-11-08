@@ -102,6 +102,13 @@ export class RoomListing {
 	 */
 	async start(): Promise<DirRoom> {
 		const res = await this.send();
+		// Stopped while the first announce was in flight: `stop` could not drop a room whose id it
+		// did not have yet, and starting the heartbeat now would keep it listed with nothing left
+		// to clear the interval. Drop it instead.
+		if (this.stopped) {
+			await this.drop();
+			return res.room;
+		}
 		this.timer = setInterval(() => void this.refresh(), Math.max(5_000, res.heartbeatMs));
 		// A host is not a browser tab that may be throttled into uselessness; still, an interval
 		// that keeps a node process alive on its own is a process that will not exit.
@@ -154,6 +161,10 @@ export class RoomListing {
 		this.stopped = true;
 		if (this.timer) clearInterval(this.timer);
 		this.timer = undefined;
+		await this.drop();
+	}
+
+	private async drop(): Promise<void> {
 		const id = this.room?.id;
 		if (!id || !this.secret) return;
 		try {

@@ -72,6 +72,15 @@ describe('RoomListing', () => {
 		expect((await listRooms(BASE, { game: 'pong' })).rooms).toHaveLength(0);
 	});
 
+	it('a stop that lands while the first announce is in flight still takes the room off the list', async () => {
+		serve();
+		const listing = new RoomListing(BASE, announce);
+		const starting = listing.start();
+		await listing.stop(); // the player left before the directory answered
+		await starting;
+		expect((await listRooms(BASE, { game: 'pong' })).rooms).toHaveLength(0);
+	});
+
 	it('pushes an update immediately rather than waiting for the next beat', async () => {
 		serve();
 		const listing = new RoomListing(BASE, announce);
