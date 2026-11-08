@@ -3,7 +3,7 @@ import { clientAddress, makeRouter } from '../server/router.ts';
 import { ROUTES } from '../src/protocol.ts';
 
 const announce = {
-	game: 'pong',
+	game: 'game-a',
 	name: 'room one',
 	hostName: 'peter',
 	address: { port: 8787 },
@@ -30,7 +30,7 @@ describe('router', () => {
 		expect(res.status).toBe(200);
 		expect(res.room.url).toBe('ws://203.0.113.7:8787');
 
-		const list = (await call<{ rooms: unknown[] }>(route, 'GET', `${ROUTES.rooms}?v=1&game=pong`))!;
+		const list = (await call<{ rooms: unknown[] }>(route, 'GET', `${ROUTES.rooms}?v=1&game=game-a`))!;
 		expect(list.rooms).toHaveLength(1);
 	});
 
@@ -43,7 +43,7 @@ describe('router', () => {
 
 	it('refuses a client speaking another protocol version', async () => {
 		const route = makeRouter();
-		const res = (await call<{ error: { code: string } }>(route, 'GET', `${ROUTES.rooms}?v=99&game=pong`))!;
+		const res = (await call<{ error: { code: string } }>(route, 'GET', `${ROUTES.rooms}?v=99&game=game-a`))!;
 		expect(res.error.code).toBe('unsupported');
 	});
 
@@ -98,7 +98,7 @@ describe('router', () => {
 	it('never leaks the secret into a listing, only into the announce reply', async () => {
 		const route = makeRouter();
 		const res = (await call<{ secret: string }>(route, 'POST', `${ROUTES.announce}?v=1`, announce))!;
-		const raw = await route({ method: 'GET', url: `${ROUTES.rooms}?v=1&game=pong`, body: '', remote: '?' });
+		const raw = await route({ method: 'GET', url: `${ROUTES.rooms}?v=1&game=game-a`, body: '', remote: '?' });
 		expect(res.secret).toBeTruthy();
 		expect(raw!.body).not.toContain(res.secret);
 	});

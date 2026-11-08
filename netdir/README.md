@@ -15,7 +15,7 @@ import { RoomListing, listRooms } from 'netdir';
 
 // the host, once its own game server is listening on 8787
 const listing = new RoomListing('http://rooms.example.com:9000', {
-	game: 'hocti.pong',
+	game: 'example.my-game',
 	name: "peter's room",
 	hostName: 'peter',
 	address: { port: 8787 }, // no host: the directory fills in where the announcement came from
@@ -28,7 +28,7 @@ await listing.update({ players: 3, state: 'playing' });
 await listing.stop();
 
 // a player
-const { rooms } = await listRooms('http://rooms.example.com:9000', { game: 'hocti.pong' });
+const { rooms } = await listRooms('http://rooms.example.com:9000', { game: 'example.my-game' });
 rooms[0].url; // → "ws://203.0.113.7:8787", hand it to your own transport
 ```
 
@@ -48,7 +48,7 @@ That boundary is the whole design:
 
 |                                               | who does it                            |
 | --------------------------------------------- | -------------------------------------- |
-| "who is hosting a game of Pong right now?"    | **netdir**                             |
+| "who is hosting a game of mine right now?"    | **netdir**                             |
 | "let me into that room, here is the password" | the host's own server                  |
 | "here are my inputs for frame 812"            | the host's own server, or peer-to-peer |
 
@@ -77,12 +77,12 @@ running a different build of a different game, and `GET /api/rooms` with no `gam
 `bad_request` rather than "everything".
 
 ```
-GET /api/rooms?v=1&game=hocti.pong    → only pong rooms
-GET /api/rooms?v=1                    → 400 bad_request
+GET /api/rooms?v=1&game=example.my-game → only my-game rooms
+GET /api/rooms?v=1                      → 400 bad_request
 ```
 
-Use an id you own (`hocti.pong`), not `game`. Ids are compared verbatim — no case folding, no
-normalisation, because a directory that quietly merged `Pong` and `pong` would quietly split them
+Use an id you own (`example.my-game`), not `game`. Ids are compared verbatim — no case folding, no
+normalisation, because a directory that quietly merged `MyGame` and `mygame` would quietly split them
 again the day somebody fixed the case.
 
 ---

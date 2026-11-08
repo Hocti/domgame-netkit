@@ -76,6 +76,6 @@ Smoke test without a game:
 ```bash
 node server/main.ts --port 9123 --control &
 curl -s -X POST 'http://127.0.0.1:9123/api/announce?v=1' -H 'content-type: application/json' \
-  -d '{"game":"pong","name":"r","hostName":"p","address":{"port":8787},"players":1,"maxPlayers":4}'
-curl -s 'http://127.0.0.1:9123/api/rooms?v=1&game=pong'
+  -d '{"game":"game-a","name":"r","hostName":"p","address":{"port":8787},"players":1,"maxPlayers":4}'
+curl -s 'http://127.0.0.1:9123/api/rooms?v=1&game=game-a'
 ```

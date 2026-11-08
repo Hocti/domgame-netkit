@@ -11,9 +11,9 @@
  * Which game a room belongs to. One directory serves many games at once, so **every** query
  * carries this and rooms of other games are invisible rather than merely uninteresting.
  *
- * Use something stable and unlikely to collide — a slug you own (`"hocti.pong"`), not `"game"`.
+ * Use something stable and unlikely to collide — a slug you own (`"example.my-game"`), not `"game"`.
  * It is compared verbatim: no normalisation, no case folding, because a directory that quietly
- * merged `Pong` and `pong` would be one that quietly split them the day someone fixed the case.
+ * merged `MyGame` and `mygame` would be one that quietly split them the day someone fixed the case.
  */
 export type GameId = string;
 

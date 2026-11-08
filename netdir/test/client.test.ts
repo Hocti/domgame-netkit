@@ -29,7 +29,7 @@ function serve(route = makeRouter(), remote = '203.0.113.7'): { calls: number } 
 const BASE = 'http://dir.example';
 
 const announce = {
-	game: 'pong',
+	game: 'game-a',
 	name: 'room one',
 	hostName: 'peter',
 	address: { port: 8787 },
@@ -66,10 +66,10 @@ describe('RoomListing', () => {
 		const room = await listing.start();
 		expect(room.url).toBe('ws://203.0.113.7:8787');
 
-		expect((await listRooms(BASE, { game: 'pong' })).rooms).toHaveLength(1);
+		expect((await listRooms(BASE, { game: 'game-a' })).rooms).toHaveLength(1);
 
 		await listing.stop();
-		expect((await listRooms(BASE, { game: 'pong' })).rooms).toHaveLength(0);
+		expect((await listRooms(BASE, { game: 'game-a' })).rooms).toHaveLength(0);
 	});
 
 	it('a stop that lands while the first announce is in flight still takes the room off the list', async () => {
@@ -78,7 +78,7 @@ describe('RoomListing', () => {
 		const starting = listing.start();
 		await listing.stop(); // the player left before the directory answered
 		await starting;
-		expect((await listRooms(BASE, { game: 'pong' })).rooms).toHaveLength(0);
+		expect((await listRooms(BASE, { game: 'game-a' })).rooms).toHaveLength(0);
 	});
 
 	it('pushes an update immediately rather than waiting for the next beat', async () => {
@@ -87,7 +87,7 @@ describe('RoomListing', () => {
 		await listing.start();
 		await listing.update({ players: 3, state: 'playing' });
 
-		const row = (await listRooms(BASE, { game: 'pong' })).rooms[0]!;
+		const row = (await listRooms(BASE, { game: 'game-a' })).rooms[0]!;
 		expect(row.players).toBe(3);
 		expect(row.state).toBe('playing');
 		await listing.stop();
@@ -132,7 +132,7 @@ describe('RoomListing', () => {
 
 	it('reports a URL that answers but is not a directory, rather than a parse error', async () => {
 		vi.stubGlobal('fetch', async () => new Response('<html>hello</html>', { status: 200 }));
-		await expect(listRooms(BASE, { game: 'pong' })).rejects.toThrow(/not a room directory/);
+		await expect(listRooms(BASE, { game: 'game-a' })).rejects.toThrow(/not a room directory/);
 	});
 
 	it('surfaces the directory’s own sentence for a refusal', async () => {
@@ -145,9 +145,9 @@ describe('listRooms', () => {
 	it('asks for one game and gets only that game', async () => {
 		serve();
 		await new RoomListing(BASE, announce).start();
-		await new RoomListing(BASE, { ...announce, game: 'tanks', name: 'tank room' }).start();
+		await new RoomListing(BASE, { ...announce, game: 'game-b', name: 'room two' }).start();
 
-		expect((await listRooms(BASE, { game: 'pong' })).rooms.map((r) => r.name)).toEqual(['room one']);
-		expect((await listRooms(BASE, { game: 'tanks' })).rooms.map((r) => r.name)).toEqual(['tank room']);
+		expect((await listRooms(BASE, { game: 'game-a' })).rooms.map((r) => r.name)).toEqual(['room one']);
+		expect((await listRooms(BASE, { game: 'game-b' })).rooms.map((r) => r.name)).toEqual(['room two']);
 	});
 });

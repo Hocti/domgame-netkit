@@ -42,7 +42,7 @@ function conformance(name: string, make: (now: () => number) => DirStore): void 
 	describe(`DirStore conformance — ${name}`, () => {
 		const room = (over: Partial<StoredRoom> = {}): StoredRoom => ({
 			id: 'r1',
-			game: 'pong',
+			game: 'game-a',
 			name: 'room',
 			hostName: 'peter',
 			url: 'ws://203.0.113.7:8787',
@@ -62,7 +62,7 @@ function conformance(name: string, make: (now: () => number) => DirStore): void 
 			const c = clock();
 			const store = make(c.now);
 			await store.put(room());
-			expect((await store.get('pong', 'r1'))?.name).toBe('room');
+			expect((await store.get('game-a', 'r1'))?.name).toBe('room');
 		});
 
 		it('answers null for an expired room without needing a sweep', async () => {
@@ -70,18 +70,18 @@ function conformance(name: string, make: (now: () => number) => DirStore): void 
 			const store = make(c.now);
 			await store.put(room());
 			c.advance(60_001);
-			expect(await store.get('pong', 'r1')).toBeNull();
-			expect(await store.list('pong')).toEqual([]);
+			expect(await store.get('game-a', 'r1')).toBeNull();
+			expect(await store.list('game-a')).toEqual([]);
 		});
 
 		it('keeps games in separate namespaces', async () => {
 			const c = clock();
 			const store = make(c.now);
-			await store.put(room({ id: 'r1', game: 'pong' }));
-			await store.put(room({ id: 'r1', game: 'tanks' }));
-			expect(await store.list('pong')).toHaveLength(1);
-			expect(await store.list('tanks')).toHaveLength(1);
-			expect((await store.games()).sort()).toEqual(['pong', 'tanks']);
+			await store.put(room({ id: 'r1', game: 'game-a' }));
+			await store.put(room({ id: 'r1', game: 'game-b' }));
+			expect(await store.list('game-a')).toHaveLength(1);
+			expect(await store.list('game-b')).toHaveLength(1);
+			expect((await store.games()).sort()).toEqual(['game-a', 'game-b']);
 		});
 
 		it('replaces on put rather than accumulating', async () => {
@@ -89,7 +89,7 @@ function conformance(name: string, make: (now: () => number) => DirStore): void 
 			const store = make(c.now);
 			await store.put(room({ players: 1 }));
 			await store.put(room({ players: 3 }));
-			const all = await store.list('pong');
+			const all = await store.list('game-a');
 			expect(all).toHaveLength(1);
 			expect(all[0]!.players).toBe(3);
 		});
@@ -98,8 +98,8 @@ function conformance(name: string, make: (now: () => number) => DirStore): void 
 			const c = clock();
 			const store = make(c.now);
 			await store.put(room());
-			await store.drop('pong', 'r1');
-			expect(await store.get('pong', 'r1')).toBeNull();
+			await store.drop('game-a', 'r1');
+			expect(await store.get('game-a', 'r1')).toBeNull();
 		});
 	});
 }
@@ -113,7 +113,7 @@ describe('KvStore', () => {
 		const kv = fakeKv(c.now);
 		const reg = new Registry({ now: c.now, store: new KvStore(kv, { now: c.now }) });
 		const res = await reg.announce(
-			{ game: 'pong', name: 'r', hostName: 'p', address: { port: 8787 }, players: 1, maxPlayers: 4 },
+			{ game: 'game-a', name: 'r', hostName: 'p', address: { port: 8787 }, players: 1, maxPlayers: 4 },
 			'203.0.113.7'
 		);
 		const keys = await kv.scan('netdir:');
@@ -128,7 +128,7 @@ describe('KvStore', () => {
 		const store = new KvStore(kv, { now: c.now });
 		await store.put({
 			id: 'r1',
-			game: 'pong:evil',
+			game: 'game-a:evil',
 			name: 'r',
 			hostName: 'p',
 			url: 'ws://x:1',
@@ -142,9 +142,9 @@ describe('KvStore', () => {
 			secret: 's',
 			expires: c.now() + 60_000,
 		});
-		expect(await store.list('pong')).toEqual([]);
-		expect(await store.list('pong:evil')).toHaveLength(1);
-		expect(await store.games()).toEqual(['pong:evil']);
+		expect(await store.list('game-a')).toEqual([]);
+		expect(await store.list('game-a:evil')).toHaveLength(1);
+		expect(await store.games()).toEqual(['game-a:evil']);
 	});
 
 	it('lets the backend expire keys — sweep has nothing to do and says so', async () => {

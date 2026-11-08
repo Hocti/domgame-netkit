@@ -7,7 +7,7 @@ import type { AnnounceReq } from '../src/protocol.ts';
 /** A minimal valid announcement, so each test only writes the field it is about. */
 function req(over: Partial<AnnounceReq> = {}): AnnounceReq {
 	return {
-		game: 'pong',
+		game: 'game-a',
 		name: "peter's room",
 		hostName: 'peter',
 		address: { port: 8787 },
@@ -35,7 +35,7 @@ describe('Registry — announcing', () => {
 		expect(res.secret).toBeTruthy();
 		expect(res.room.name).toBe("peter's room");
 
-		const list = await reg.list('pong');
+		const list = await reg.list('game-a');
 		expect(list.rooms).toHaveLength(1);
 		expect(list.rooms[0]!.id).toBe(res.room.id);
 	});
@@ -43,7 +43,7 @@ describe('Registry — announcing', () => {
 	it('never puts the secret in a listing', async () => {
 		const reg = new Registry();
 		const res = await reg.announce(req(), '203.0.113.7');
-		const listed = (await reg.list('pong')).rooms[0]!;
+		const listed = (await reg.list('game-a')).rooms[0]!;
 
 		expect(JSON.stringify(listed)).not.toContain(res.secret);
 		expect(listed).not.toHaveProperty('secret');
@@ -65,7 +65,7 @@ describe('Registry — announcing', () => {
 		expect(again.room.players).toBe(3);
 		expect(again.room.since).toBe(first.room.since); // "up for N minutes" must not reset
 		expect(again.room.seen).toBeGreaterThan(first.room.seen);
-		expect((await reg.list('pong')).rooms).toHaveLength(1);
+		expect((await reg.list('game-a')).rooms).toHaveLength(1);
 	});
 
 	it('refuses a refresh with the wrong secret', async () => {
@@ -75,7 +75,7 @@ describe('Registry — announcing', () => {
 		await expect(
 			reg.announce({ ...req({ name: 'stolen' }), id: first.room.id, secret: 'nope' }, '198.51.100.1')
 		).rejects.toThrow(DirError);
-		expect((await reg.list('pong')).rooms[0]!.name).toBe("peter's room");
+		expect((await reg.list('game-a')).rooms[0]!.name).toBe("peter's room");
 	});
 
 	it('re-announces as a new room when the old listing has already expired', async () => {
@@ -89,7 +89,7 @@ describe('Registry — announcing', () => {
 		const again = await reg.announce({ ...req(), id: first.room.id, secret: first.secret }, '203.0.113.7');
 
 		expect(again.room.id).not.toBe(first.room.id);
-		expect((await reg.list('pong')).rooms).toHaveLength(1);
+		expect((await reg.list('game-a')).rooms).toHaveLength(1);
 	});
 });
 
@@ -132,23 +132,20 @@ describe('Registry — the address a player is handed', () => {
 describe('Registry — games are separate directories', () => {
 	it('never shows one game the other game’s rooms', async () => {
 		const reg = new Registry();
-		await reg.announce(req({ game: 'pong', name: 'ping' }), '203.0.113.7');
-		await reg.announce(req({ game: 'tanks', name: 'tank' }), '203.0.113.8');
+		await reg.announce(req({ game: 'game-a', name: 'ping' }), '203.0.113.7');
+		await reg.announce(req({ game: 'game-b', name: 'other' }), '203.0.113.8');
 
-		expect((await reg.list('pong')).rooms.map((r) => r.name)).toEqual(['ping']);
-		expect((await reg.list('tanks')).rooms.map((r) => r.name)).toEqual(['tank']);
+		expect((await reg.list('game-a')).rooms.map((r) => r.name)).toEqual(['ping']);
+		expect((await reg.list('game-b')).rooms.map((r) => r.name)).toEqual(['other']);
 		expect((await reg.list('chess')).rooms).toEqual([]);
 	});
 
 	it('scopes a secret to its own game, so an id cannot be reused across them', async () => {
 		const reg = new Registry();
-		const pong = await reg.announce(req({ game: 'pong' }), '203.0.113.7');
+		const a = await reg.announce(req({ game: 'game-a' }), '203.0.113.7');
 		// Same id, same secret, different game: there is no such room, so this is a fresh announce.
-		const tanks = await reg.announce(
-			{ ...req({ game: 'tanks' }), id: pong.room.id, secret: pong.secret },
-			'203.0.113.7'
-		);
-		expect(tanks.room.id).not.toBe(pong.room.id);
+		const b = await reg.announce({ ...req({ game: 'game-b' }), id: a.room.id, secret: a.secret }, '203.0.113.7');
+		expect(b.room.id).not.toBe(a.room.id);
 	});
 });
 
@@ -157,26 +154,26 @@ describe('Registry — expiry and removal', () => {
 		const c = clock();
 		const reg = new Registry({ now: c.now, policy: { ttlMs: 10_000 } });
 		await reg.announce(req(), '203.0.113.7');
-		expect((await reg.list('pong')).rooms).toHaveLength(1);
+		expect((await reg.list('game-a')).rooms).toHaveLength(1);
 
 		c.advance(10_001);
-		expect((await reg.list('pong')).rooms).toHaveLength(0);
+		expect((await reg.list('game-a')).rooms).toHaveLength(0);
 	});
 
 	it('drops on request, and is idempotent about it', async () => {
 		const reg = new Registry();
 		const res = await reg.announce(req(), '203.0.113.7');
 
-		expect(await reg.drop('pong', res.room.id, res.secret)).toEqual({ dropped: true });
-		expect(await reg.drop('pong', res.room.id, res.secret)).toEqual({ dropped: false });
-		expect((await reg.list('pong')).rooms).toHaveLength(0);
+		expect(await reg.drop('game-a', res.room.id, res.secret)).toEqual({ dropped: true });
+		expect(await reg.drop('game-a', res.room.id, res.secret)).toEqual({ dropped: false });
+		expect((await reg.list('game-a')).rooms).toHaveLength(0);
 	});
 
 	it('refuses a drop with the wrong secret', async () => {
 		const reg = new Registry();
 		const res = await reg.announce(req(), '203.0.113.7');
-		await expect(reg.drop('pong', res.room.id, 'nope')).rejects.toThrow(DirError);
-		expect((await reg.list('pong')).rooms).toHaveLength(1);
+		await expect(reg.drop('game-a', res.room.id, 'nope')).rejects.toThrow(DirError);
+		expect((await reg.list('game-a')).rooms).toHaveLength(1);
 	});
 
 	it('sweeps expired rooms out of the store, not merely out of the answers', async () => {
@@ -201,7 +198,7 @@ describe('Registry — expiry and removal', () => {
 		c.advance(1000);
 		await reg.announce(req({ name: 'c' }), '203.0.113.3');
 
-		const names = (await reg.list('pong')).rooms.map((r) => r.name);
+		const names = (await reg.list('game-a')).rooms.map((r) => r.name);
 		expect(names).toHaveLength(2);
 		expect(names).not.toContain('a');
 		void a;
