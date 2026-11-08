@@ -63,16 +63,30 @@ function wsHarness(opts: ServerHubOpts = {}): () => Promise<Harness> {
 		const { url, stop } = await startServer(opts);
 		const expectedCaps = new ServerHub(opts).caps;
 		const made: INetLobby[] = [];
+		const tokens = new Map<INetLobby, string>();
+		const connect = async (name: string, identityToken: string): Promise<INetLobby> => {
+			const l = new WsLobby(url, { name, identityToken, requestTimeoutMs: 4000 });
+			await l.init();
+			made.push(l);
+			tokens.set(l, identityToken);
+			return l;
+		};
 		return {
 			name: 'websocket',
 			expectedCaps,
 			async make(n) {
-				for (let i = 0; i < n; i++) {
-					const l = new WsLobby(url, { name: `p${i + 1}`, requestTimeoutMs: 4000 });
-					await l.init();
-					made.push(l);
-				}
-				return made;
+				const out: INetLobby[] = [];
+				for (let i = 0; i < n; i++) out.push(await connect(`p${i + 1}`, `identity-token-of-p${i + 1}`));
+				return out;
+			},
+			// A real reconnect: the old socket closes, a new one opens and gets a new peer id from the
+			// server. Only the token carries over — which is precisely what a restarted game keeps.
+			async reconnect(peer) {
+				const token = tokens.get(peer)!;
+				const name = peer.self?.name ?? 'again';
+				peer.dispose();
+				await sleep(25);
+				return connect(name, token);
 			},
 			// Real sockets, real time: there is no queue to drain, so settling is just waiting
 			// long enough for anything in flight to land. Kept small — the tests configure no
@@ -421,6 +435,119 @@ describe('websocket transport specifics', () => {
 		expect(msg).toMatchObject({ t: 'err', code: 'unsupported', fatal: true });
 		expect(msg.message).toContain('999');
 		ws.close();
+		await stop();
+	});
+
+	/**
+	 * A raw client, so the test sees every frame the server sends rather than what `WsLobby` chose
+	 * to keep — the password must be in none of them, whatever is asked.
+	 */
+	async function rawClient(
+		url: string,
+		name: string
+	): Promise<{ frames: string[]; ask: (msg: object) => Promise<any>; close: () => void }> {
+		const ws = new WebSocket(url);
+		const frames: string[] = [];
+		const waiting = new Map<number, (v: unknown) => void>();
+		let welcome!: () => void;
+		const welcomed = new Promise<void>((r) => (welcome = r));
+		ws.onmessage = (e) => {
+			if (typeof e.data !== 'string') return;
+			frames.push(e.data);
+			const msg = JSON.parse(e.data);
+			if (msg.t === 'welcome') welcome();
+			if (msg.t === 'res') waiting.get(msg.rid)?.(msg);
+		};
+		await new Promise<void>((r) => (ws.onopen = () => r()));
+		ws.send(JSON.stringify({ t: 'hello', v: 1, name }));
+		await welcomed;
+		let rid = 1;
+		return {
+			frames,
+			ask: (msg) =>
+				new Promise((resolve) => {
+					const id = rid++;
+					waiting.set(id, resolve);
+					ws.send(JSON.stringify({ ...msg, rid: id }));
+				}),
+			close: () => ws.close(),
+		};
+	}
+
+	it('never sends a room password to anyone, members included', async () => {
+		const { url, hub, stop } = await startServer({ seed: 'pw-wire' });
+		const secret = 'pw-that-must-stay-on-the-server';
+		const host = await rawClient(url, 'host');
+		const guest = await rawClient(url, 'guest');
+		const created = await host.ask({ t: 'createRoom', opts: { name: 'r', maxMembers: 4, password: secret } });
+		expect(created).toMatchObject({ ok: true, value: { locked: true } });
+		const id = created.value.id as string;
+
+		expect(await guest.ask({ t: 'listRooms' })).toMatchObject({ ok: true, value: [{ id, locked: true }] });
+		expect(await guest.ask({ t: 'roomDetail', id })).toMatchObject({ ok: true, value: { locked: true } });
+		// What used to happen: the client compared, so a client that skipped the comparison was in.
+		expect(await guest.ask({ t: 'joinRoom', id })).toMatchObject({ ok: false, code: 'wrong_password' });
+		expect(await guest.ask({ t: 'joinRoom', id, password: 'guess' })).toMatchObject({
+			ok: false,
+			code: 'wrong_password',
+		});
+		expect(await guest.ask({ t: 'joinRoom', id, password: secret })).toMatchObject({ ok: true });
+		await sleep(25);
+
+		for (const f of [...host.frames, ...guest.frames]) expect(f).not.toContain(secret);
+		// The control page is a client of the server too.
+		expect(JSON.stringify(hub.snapshot())).not.toContain(secret);
+		host.close();
+		guest.close();
+		await stop();
+	});
+
+	it('a banned client that reconnects is refused by the server, not by the host', async () => {
+		// What used to happen: every connection got a fresh peer id, the ban list in room data named
+		// the old one, and pressing Join again walked straight back in.
+		const { url, stop } = await startServer({ seed: 'ban-reconnect' });
+		const token = 'a-token-that-outlives-the-socket';
+		const a = new WsLobby(url, { name: 'a', identityToken: 'the-host-has-one-too' });
+		const b = new WsLobby(url, { name: 'b', identityToken: token });
+		await a.init();
+		await b.init();
+		const room = await a.createRoom({ name: 'r', maxMembers: 4 });
+		await b.joinRoom(room.id);
+		const oldId = b.self!.id;
+		await a.kick(oldId, 'griefing', { ban: true });
+		b.dispose();
+
+		const b2 = new WsLobby(url, { name: 'b, again', identityToken: token });
+		await b2.init();
+		expect(b2.self!.id).not.toBe(oldId);
+		await expect(b2.joinRoom(room.id)).rejects.toMatchObject({ code: 'banned' });
+		// Refused before it was admitted — the host never had to see it and kick it again.
+		expect(a.room!.members.map((m) => m.id)).toEqual([a.self!.id]);
+		a.dispose();
+		b2.dispose();
+		await stop();
+	});
+
+	it('a ban against a client with no identity token lasts as long as its connection', async () => {
+		// The documented floor, not a feature: with nothing that outlives the socket to go on, the
+		// socket is what gets banned. A client that wants its bans to stick has to bring a token.
+		const { url, stop } = await startServer({ seed: 'ban-no-token' });
+		const a = new WsLobby(url, { name: 'a' });
+		const b = new WsLobby(url, { name: 'b' });
+		await a.init();
+		await b.init();
+		const room = await a.createRoom({ name: 'r', maxMembers: 4 });
+		await b.joinRoom(room.id);
+		await a.kick(b.self!.id, undefined, { ban: true });
+		await sleep(25);
+		await expect(b.joinRoom(room.id)).rejects.toMatchObject({ code: 'banned' });
+
+		b.dispose();
+		const b2 = new WsLobby(url, { name: 'b' });
+		await b2.init();
+		await expect(b2.joinRoom(room.id)).resolves.toMatchObject({ id: room.id });
+		a.dispose();
+		b2.dispose();
 		await stop();
 	});
 });

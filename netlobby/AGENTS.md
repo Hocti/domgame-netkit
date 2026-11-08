@@ -56,6 +56,15 @@ test/conformance.ts ONE suite, run against every adapter
   `Rng`, so a bad case is replayable from its seed.
 - **Room rules live only in `RoomDirectory`.** If a behaviour differs between loopback and the
   WebSocket server, that is a bug in one of the transports, not a feature.
+- **A room password never leaves `RoomDirectory`.** Not into `view()`/`brief()` (they say
+  `locked`), not into an event, not into an error message, not into `ServerHub.snapshot()` (the
+  control page is a client too). `test/ws.test.ts` reads every raw frame to hold that line.
+- **A ban is keyed on `DirPeer.banKey`, never on the peer id alone.** On WebSocket every
+  connection is a new id; the key is the client's `identityToken` (namespaced `k:`), or the
+  connection (`c:`) when it sent none. The token is never echoed to anyone, so it cannot be read
+  off a member list and worn by someone else. Not by remote address — see `NetCaps.bans` for why.
+- **An adapter without `caps.passwords` refuses a password** (`unsupported`) rather than opening
+  the room unlocked. Without `caps.bans` it ignores `{ ban }` and still kicks.
 - **Add an adapter → write a `Harness` and run `runConformance`.** Anything the suite checks is
   the contract; anything it does not check is where two adapters will quietly disagree.
 - **A direct path that cannot exist is not an error.** No TURN server ships here, so the pairs
@@ -68,7 +77,7 @@ test/conformance.ts ONE suite, run against every adapter
 ## Commands
 
 ```bash
-pnpm test            # 106 tests: conformance ×5 worlds, rtc fallback, impairment, framing, clock
+pnpm test            # 150 tests: conformance ×6 worlds, rtc fallback, impairment, framing, clock
 pnpm serve           # dev server (node)      → http://localhost:8787/ control page
 pnpm serve:bun       # dev server (bun)
 pnpm build           # dist/netlobby.mjs + .iife.js + dist/server.{mjs,cjs} + dist/types

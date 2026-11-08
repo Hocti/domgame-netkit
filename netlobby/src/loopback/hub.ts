@@ -6,6 +6,8 @@ import {
 	NetError,
 	type Channel,
 	type CreateRoomOpts,
+	type JoinRoomOpts,
+	type KickOpts,
 	type LeaveReason,
 	type ListRoomsOpts,
 	type NetCaps,
@@ -50,6 +52,10 @@ export class LoopbackHub {
 			roomMetadata: true,
 			invite: true,
 			kick: true,
+			// Switchable so a game's fallback for a transport that cannot hold a password or a ban
+			// (Steam's lobbies) runs in a unit test, same idea as `unreliable` below.
+			passwords: opts.passwords ?? true,
+			bans: opts.bans ?? true,
 			transferHost: true,
 			hostAutoMigrate: true,
 			// Switchable so the "transport has no unreliable channel" fallback — the one a plain
@@ -67,12 +73,16 @@ export class LoopbackHub {
 		};
 	}
 
-	/** Add a machine to this world. */
-	createPeer(opts: { name: string; avatarUrl?: string } = { name: 'player' }): LoopbackLobby {
+	/**
+	 * Add a machine to this world. Every call is a new connection with a new id; pass the same
+	 * `identity` twice to model one person reconnecting — what a ban (`caps.bans`) is keyed on,
+	 * exactly as `WsLobbyOpts.identityToken` is on the WebSocket server.
+	 */
+	createPeer(opts: { name: string; avatarUrl?: string; identity?: string } = { name: 'player' }): LoopbackLobby {
 		const id = `peer-${this.nextPeer++}`;
 		const lobby = new LoopbackLobby(this, id, opts.name, opts.avatarUrl);
 		this.lobbies.set(id, lobby);
-		this.dir.addPeer(id, opts.name, opts.avatarUrl);
+		this.dir.addPeer(id, opts.name, opts.avatarUrl, opts.identity);
 		return lobby;
 	}
 
@@ -115,13 +125,18 @@ export class LoopbackHub {
 	}
 
 	async createRoom(from: PeerId, opts: CreateRoomOpts): Promise<RoomDetail> {
+		// Refused rather than dropped: a room created without the lock its host asked for is open
+		// to everyone while the host believes it is closed — the one outcome worse than an error.
+		if (opts.password && !this.caps.passwords) {
+			throw new NetError('unsupported', 'this transport does not check room passwords');
+		}
 		const { room, notices } = this.dir.create(from, opts);
 		await this.deliver(from, notices);
 		return room;
 	}
 
-	async joinRoom(from: PeerId, id: RoomId): Promise<RoomDetail> {
-		const { room, notices } = this.dir.join(from, id);
+	async joinRoom(from: PeerId, id: RoomId, opts: JoinRoomOpts = {}): Promise<RoomDetail> {
+		const { room, notices } = this.dir.join(from, id, opts.password);
 		await this.deliver(from, notices);
 		return room;
 	}
@@ -146,9 +161,9 @@ export class LoopbackHub {
 
 	//administration================================================================
 
-	kick(from: PeerId, target: PeerId, reason?: string): Promise<void> {
+	kick(from: PeerId, target: PeerId, reason?: string, opts: KickOpts = {}): Promise<void> {
 		void reason;
-		return this.deliver(from, this.dir.kick(from, target));
+		return this.deliver(from, this.dir.kick(from, target, this.caps.bans && opts.ban === true));
 	}
 
 	transferHost(from: PeerId, target: PeerId): Promise<void> {
@@ -225,7 +240,8 @@ export class LoopbackHub {
 	}
 
 	private assertPeer(from: PeerId): void {
-		if (!this.dir.hasPeer(from)) throw new NetError('not_ready', `unknown peer ${from}`, { peer: from, fatal: true });
+		if (!this.dir.hasPeer(from))
+			throw new NetError('not_ready', `unknown peer ${from}`, { peer: from, fatal: true });
 	}
 
 	/**
@@ -250,6 +266,10 @@ export type LoopbackHubOpts = {
 	maxReliableBytes?: number;
 	maxUnreliableBytes?: number;
 	topology?: 'mesh' | 'relay';
+	/** `caps.passwords`. Default true; false behaves like a Steam lobby (no join password). */
+	passwords?: boolean;
+	/** `caps.bans`. Default true; false behaves like a Steam lobby (a kick lasts one connection). */
+	bans?: boolean;
 };
 
 const HUB = 'hub';

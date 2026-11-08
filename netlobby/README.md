@@ -49,9 +49,9 @@ rules shaped the API:
 | | |
 | --- | --- |
 | **identity** | `init()` → `SelfInfo`, `self`, `dispose()` |
-| **rooms** | `listRooms(filters)` · `getRoomDetail` · `createRoom` · `joinRoom` · `leaveRoom` · live `room` |
+| **rooms** | `listRooms(filters)` · `getRoomDetail` · `createRoom({ password? })` · `joinRoom(id, { password? })` · `leaveRoom` · live `room` |
 | **shared state** | `setRoomData` (host) · `setSelfData` · `setJoinable` (host) |
-| **admin** | `kick` (host) · `transferHost` (host) |
+| **admin** | `kick(id, reason?, { ban? })` (host) · `transferHost` (host) |
 | **messaging** | `send(to, channel, bytes, 'reliable' \| 'unreliable')` · `invite()` |
 | **events** | `message` · `memberJoin` · `memberLeave` · `roomDataChanged` · `memberDataChanged` · `hostChanged` · `peerState` · `roomClosed` · `error` |
 
@@ -65,6 +65,26 @@ share a queue between per-frame input and everything else, or a single drop free
 | `Ch.input` (0) | per-frame input | unreliable, tiny, never retransmitted — the next packet carries it again |
 | `Ch.control` (1) | match start, parameter changes, disconnect rulings, state hashes | reliable |
 | `Ch.bulk` (2) | chat, large payloads | reliable — kept off `control` so a big send cannot delay a barrier |
+
+### Who gets in: passwords and bans
+
+Two capabilities say whether the transport itself guards the door, or leaves it to the game:
+
+| | `caps.passwords` | `caps.bans` |
+| --- | --- | --- |
+| what | `createRoom({ password })` is kept by the transport; `joinRoom(id, { password })` is checked there | `kick(id, reason, { ban: true })` refuses that identity's later joins for the life of the room |
+| refusal | `wrong_password` (also for none given) | `banned` |
+| others see | `RoomBrief.locked` / `RoomDetail.locked`, never the password | nothing — there is no list to read, edit or lift |
+| server · loopback | ✓ | ✓ (identity = the client's `identityToken`, else its connection) |
+| Steam | ✗ — refuse a password, keep your own (world-readable) in room data | ✗ — a steamId is stable; keep your own list and re-kick |
+
+A ban on the WebSocket server is keyed on `WsLobbyOpts.identityToken` — a random string the app
+generates once and keeps. It survives reconnecting and restarting; it does not survive a client
+that throws its token away, and it cannot: the server's only alternative is the remote address,
+which would ban everyone behind the same NAT or proxy. The password is held in the server's memory
+as given (hashing it there protects against nothing — whoever can read that memory *is* the
+server), compared without an early exit, and never sent to anyone, members included. It travels
+as typed, so over plain `ws://` it is as private as the network; and guesses are not rate-limited.
 
 ### Ordering guarantee
 
@@ -266,9 +286,11 @@ runConformance(() => ({
 ```
 
 Anything the suite relies on is part of the contract; anything it does not check is a place two
-adapters may quietly disagree. The loopback tests run it twice — once as a mesh with an unreliable
-channel, once as a reliable-only relay — because "the transport is worse" must never mean "the
-contract differs".
+adapters may quietly disagree. The loopback tests run it three times — as a mesh with an
+unreliable channel, as a reliable-only relay, and with no transport-held password or ban (Steam's
+arrangement) — because "the transport is worse" must never mean "the contract differs". A harness
+may also supply `reconnect(peer)` — a new connection for the same identity — and the ban case runs
+against it.
 
 > **Size limits are checked against the mode you asked for**, even where the transport upgrades
 > unreliable sends to reliable. Letting a packet exceed one datagram just because today's
@@ -283,7 +305,7 @@ contract differs".
 | interface, types, capabilities | done |
 | loopback adapter + impairment + virtual clock | done |
 | WebSocket dev server + control page (node & bun) | done |
-| conformance suite | done — 106 tests, run against **five** worlds |
+| conformance suite | done — 150 tests in all, the suite run against **six** worlds |
 | WebRTC fast lane + automatic relay fallback | done — `new WsLobby(url, { rtc: {} })` |
 | embeddable server (`netlobby/server`) | done |
 | browser demo page | next |
@@ -292,7 +314,7 @@ contract differs".
 ## Scripts
 
 ```bash
-pnpm test        # conformance ×5 worlds + rtc fallback + impairment + framing + clock
+pnpm test        # conformance ×6 worlds + rtc fallback + impairment + framing + clock
 pnpm typecheck
 pnpm build       # dist/netlobby.mjs + .iife.js + dist/types
 pnpm serve       # dev server on node   (pnpm serve:bun for bun)

@@ -4,6 +4,8 @@ import {
 	type Channel,
 	type CreateRoomOpts,
 	type INetLobby,
+	type JoinRoomOpts,
+	type KickOpts,
 	type ListRoomsOpts,
 	type NetCaps,
 	type NetErrorInfo,
@@ -68,8 +70,8 @@ export class LoopbackLobby extends BaseLobby implements INetLobby {
 		return this.guard(() => this.hub.createRoom(this.id, opts));
 	}
 
-	joinRoom(id: RoomId): Promise<RoomDetail> {
-		return this.guard(() => this.hub.joinRoom(this.id, id));
+	joinRoom(id: RoomId, opts?: JoinRoomOpts): Promise<RoomDetail> {
+		return this.guard(() => this.hub.joinRoom(this.id, id, opts));
 	}
 
 	leaveRoom(): Promise<void> {
@@ -92,8 +94,8 @@ export class LoopbackLobby extends BaseLobby implements INetLobby {
 
 	//administration================================================================
 
-	kick(id: PeerId, reason?: string): Promise<void> {
-		return this.guard(() => this.hub.kick(this.id, id, reason));
+	kick(id: PeerId, reason?: string, opts?: KickOpts): Promise<void> {
+		return this.guard(() => this.hub.kick(this.id, id, reason, opts));
 	}
 
 	transferHost(id: PeerId): Promise<void> {
@@ -109,7 +111,9 @@ export class LoopbackLobby extends BaseLobby implements INetLobby {
 		} catch (e) {
 			// Documented contract: `send` is fire-and-forget, so a failure is an `error` event
 			// rather than an exception nobody is positioned to catch on a 60 Hz code path.
-			this.emitError(e instanceof NetError ? e.toInfo() : { code: 'transport', message: String(e), fatal: false });
+			this.emitError(
+				e instanceof NetError ? e.toInfo() : { code: 'transport', message: String(e), fatal: false }
+			);
 		}
 	}
 

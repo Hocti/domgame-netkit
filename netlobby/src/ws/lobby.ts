@@ -5,6 +5,8 @@ import {
 	type Channel,
 	type CreateRoomOpts,
 	type INetLobby,
+	type JoinRoomOpts,
+	type KickOpts,
 	type ListRoomsOpts,
 	type NetCaps,
 	type Off,
@@ -141,6 +143,7 @@ export class WsLobby extends BaseLobby implements INetLobby {
 					name: this.opts.name,
 					avatarUrl: this.opts.avatarUrl,
 					friends: this.opts.friends,
+					token: this.opts.identityToken,
 				});
 			ws.onerror = () => fail(`cannot reach ${this.url}`);
 			ws.onclose = (e: CloseEvent) => {
@@ -337,8 +340,8 @@ export class WsLobby extends BaseLobby implements INetLobby {
 		return this.request<RoomDetail>((rid) => ({ t: 'createRoom', rid, opts }));
 	}
 
-	joinRoom(id: RoomId): Promise<RoomDetail> {
-		return this.request<RoomDetail>((rid) => ({ t: 'joinRoom', rid, id }));
+	joinRoom(id: RoomId, opts: JoinRoomOpts = {}): Promise<RoomDetail> {
+		return this.request<RoomDetail>((rid) => ({ t: 'joinRoom', rid, id, password: opts.password }));
 	}
 
 	async leaveRoom(): Promise<void> {
@@ -361,8 +364,8 @@ export class WsLobby extends BaseLobby implements INetLobby {
 
 	//administration================================================================
 
-	async kick(id: PeerId, reason?: string): Promise<void> {
-		await this.request((rid) => ({ t: 'kick', rid, target: id, reason }));
+	async kick(id: PeerId, reason?: string, opts: KickOpts = {}): Promise<void> {
+		await this.request((rid) => ({ t: 'kick', rid, target: id, reason, ban: opts.ban }));
 	}
 
 	async transferHost(id: PeerId): Promise<void> {
@@ -525,6 +528,17 @@ export type WsLobbyOpts = {
 	 */
 	handshakeTimeoutMs?: number;
 	friends?: PeerId[];
+	/**
+	 * Who this client is for a ban (`caps.bans`), across connections: a server that is told to
+	 * ban this client refuses any later connection presenting the same token to that room.
+	 *
+	 * Generate it once (`crypto.randomUUID()` is plenty), keep it wherever the app keeps its
+	 * settings, and pass it on every connect. It is a secret between this client and the server —
+	 * the server never repeats it — but not a credential: losing it costs nothing but a fresh
+	 * identity, which is also exactly how a determined player gets round a ban. 16–128 characters;
+	 * anything else, or nothing, and a ban covers this one connection only.
+	 */
+	identityToken?: string;
 	/** How often to say "still here"; `0` disables it. See {@link WsLobby.startKeepalive}. */
 	keepaliveMs?: number;
 	/**
@@ -540,6 +554,8 @@ const OFFLINE_CAPS: NetCaps = {
 	roomMetadata: false,
 	invite: false,
 	kick: false,
+	passwords: false,
+	bans: false,
 	transferHost: false,
 	hostAutoMigrate: false,
 	unreliable: false,

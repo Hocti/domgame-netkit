@@ -12,17 +12,30 @@ async function drain(hub: LoopbackHub): Promise<void> {
 
 function loopbackHarness(opts: LoopbackHubOpts = {}): Harness {
 	const hub = new LoopbackHub(opts);
+	const identities = new Map<INetLobby, string>();
 	return {
 		name: 'loopback',
 		expectedCaps: hub.caps,
 		async make(n) {
 			const out: INetLobby[] = [];
 			for (let i = 0; i < n; i++) {
-				const l = hub.createPeer({ name: `p${i + 1}` });
+				const identity = `person-${i + 1}`;
+				const l = hub.createPeer({ name: `p${i + 1}`, identity });
+				identities.set(l, identity);
 				await l.init();
 				out.push(l);
 			}
 			return out;
+		},
+		async reconnect(peer) {
+			const identity = identities.get(peer)!;
+			const name = peer.self?.name ?? 'again';
+			peer.dispose();
+			await drain(hub);
+			const l = hub.createPeer({ name, identity });
+			identities.set(l, identity);
+			await l.init();
+			return l;
 		},
 		settle: () => drain(hub),
 		teardown: () => hub.dispose(),
@@ -52,9 +65,19 @@ describe('loopback (relay, reliable-only)', () => {
 	runConformance(() => loopbackHarness({ seed: 'conformance', unreliable: false, topology: 'relay' }));
 });
 
+// What a Steam lobby can and cannot promise about who gets in: no join password, no ban beyond the
+// connection. The contract for that world is "refuse the password, perform the kick" — and the
+// suite runs here so a game's fallback path for it has a transport to be tested against.
+describe('loopback (no transport-held password or ban)', () => {
+	runConformance(() => loopbackHarness({ seed: 'conformance', passwords: false, bans: false }));
+});
+
 describe('impairment', () => {
 	it('drops unreliable packets but never reliable ones', async () => {
-		const hub = new LoopbackHub({ seed: 'loss', impair: { latencyMs: 20, jitterMs: 5, lossPct: 50, reorderPct: 0, dupPct: 0 } });
+		const hub = new LoopbackHub({
+			seed: 'loss',
+			impair: { latencyMs: 20, jitterMs: 5, lossPct: 50, reorderPct: 0, dupPct: 0 },
+		});
 		const [a, b] = await pair(hub);
 		const unreliable: number[] = [];
 		const reliable: number[] = [];
@@ -76,7 +99,10 @@ describe('impairment', () => {
 	});
 
 	it('reorders unreliable traffic while keeping reliable traffic in order', async () => {
-		const hub = new LoopbackHub({ seed: 'order', impair: { latencyMs: 60, jitterMs: 20, lossPct: 0, reorderPct: 40, dupPct: 0 } });
+		const hub = new LoopbackHub({
+			seed: 'order',
+			impair: { latencyMs: 60, jitterMs: 20, lossPct: 0, reorderPct: 40, dupPct: 0 },
+		});
 		const [a, b] = await pair(hub);
 		const unreliable: number[] = [];
 		const reliable: number[] = [];
@@ -96,7 +122,10 @@ describe('impairment', () => {
 	});
 
 	it('duplicates unreliable packets, because real UDP does', async () => {
-		const hub = new LoopbackHub({ seed: 'dup', impair: { latencyMs: 10, jitterMs: 0, lossPct: 0, reorderPct: 0, dupPct: 30 } });
+		const hub = new LoopbackHub({
+			seed: 'dup',
+			impair: { latencyMs: 10, jitterMs: 0, lossPct: 0, reorderPct: 0, dupPct: 30 },
+		});
 		const [a, b] = await pair(hub);
 		let count = 0;
 		b.on('message', () => count++);
@@ -113,8 +142,20 @@ describe('impairment', () => {
 	it('applies impairment per directed link', async () => {
 		const hub = new LoopbackHub({ seed: 'links' });
 		const [a, b] = await pair(hub);
-		hub.impair.setLink(a.self!.id, b.self!.id, { latencyMs: 100, jitterMs: 0, lossPct: 0, reorderPct: 0, dupPct: 0 });
-		hub.impair.setLink(b.self!.id, a.self!.id, { latencyMs: 10, jitterMs: 0, lossPct: 0, reorderPct: 0, dupPct: 0 });
+		hub.impair.setLink(a.self!.id, b.self!.id, {
+			latencyMs: 100,
+			jitterMs: 0,
+			lossPct: 0,
+			reorderPct: 0,
+			dupPct: 0,
+		});
+		hub.impair.setLink(b.self!.id, a.self!.id, {
+			latencyMs: 10,
+			jitterMs: 0,
+			lossPct: 0,
+			reorderPct: 0,
+			dupPct: 0,
+		});
 
 		let atB = -1;
 		let atA = -1;

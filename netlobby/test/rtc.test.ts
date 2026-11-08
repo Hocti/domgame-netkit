@@ -20,7 +20,9 @@ import { FakeRtcWorld } from './fakeRtc';
 
 const started: { server: Server; hub: ServerHub }[] = [];
 
-async function startServer(opts: ServerHubOpts = {}): Promise<{ url: string; hub: ServerHub; stop: () => Promise<void> }> {
+async function startServer(
+	opts: ServerHubOpts = {}
+): Promise<{ url: string; hub: ServerHub; stop: () => Promise<void> }> {
 	const hub = new ServerHub(opts);
 	const server = createServer((_, res) => res.writeHead(404).end());
 	server.on('upgrade', (req, socket, head) => {
@@ -96,7 +98,8 @@ async function world(opts: { peers?: number; connectTimeoutMs?: number } = {}): 
 
 /** Every peer sees a direct path to every other. */
 const allDirect = (peers: WsLobby[]): boolean =>
-	peers.every((p) => p.links().every((l) => l.link === 'rtc')) && peers.every((p) => p.links().length === peers.length - 1);
+	peers.every((p) => p.links().every((l) => l.link === 'rtc')) &&
+	peers.every((p) => p.links().length === peers.length - 1);
 
 //the contract====================================================================
 
@@ -112,6 +115,8 @@ function rtcHarness(): () => Promise<Harness> {
 				roomMetadata: true,
 				invite: true,
 				kick: true,
+				passwords: true,
+				bans: true,
 				transferHost: true,
 				hostAutoMigrate: true,
 				unreliable: true,
@@ -245,7 +250,9 @@ describe('hybrid transport specifics', () => {
 			// a↔c cannot connect; a↔b and b↔c can. Nothing above the transport is told which is which.
 			w.rtc.block('a', 'c');
 			await waitFor(
-				() => w.peers[0]!.linkOf(w.peers[1]!.self!.id) === 'rtc' && w.peers[0]!.linkOf(w.peers[2]!.self!.id) === 'none',
+				() =>
+					w.peers[0]!.linkOf(w.peers[1]!.self!.id) === 'rtc' &&
+					w.peers[0]!.linkOf(w.peers[2]!.self!.id) === 'none',
 				2000
 			);
 
@@ -324,7 +331,10 @@ describe('hybrid transport specifics', () => {
 		const { url, stop } = await startServer({ seed: 'mixed-runtime' });
 		// `b` is a node client, or a browser with WebRTC disabled: no `rtc` option at all. `a` will
 		// offer, hear nothing back, time out, and relay — with no error reaching either game.
-		const a = new WsLobby(url, { name: 'a', rtc: { factory: rtc.factoryFor('a'), connectTimeoutMs: 200, retryMs: 0 } });
+		const a = new WsLobby(url, {
+			name: 'a',
+			rtc: { factory: rtc.factoryFor('a'), connectTimeoutMs: 200, retryMs: 0 },
+		});
 		const b = new WsLobby(url, { name: 'b' });
 		try {
 			await a.init();

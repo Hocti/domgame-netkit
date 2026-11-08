@@ -46,7 +46,12 @@ const MODE_NAME: SendMode[] = ['unreliable', 'reliable'];
  */
 // `Uint8Array<ArrayBuffer>`, not plain `Uint8Array`: the default is `ArrayBufferLike`, which
 // includes SharedArrayBuffer and so cannot be handed to `WebSocket.send`.
-export function encodeData(peer: PeerId | 'all', ch: number, mode: SendMode, payload: Uint8Array): Uint8Array<ArrayBuffer> {
+export function encodeData(
+	peer: PeerId | 'all',
+	ch: number,
+	mode: SendMode,
+	payload: Uint8Array
+): Uint8Array<ArrayBuffer> {
 	const id = new TextEncoder().encode(peer);
 	if (id.length > 255) throw new Error('peer id too long for the wire format');
 	const out = new Uint8Array(4 + id.length + payload.length);
@@ -123,16 +128,20 @@ export type C2S =
 	// `friends` is dev-server-only make-believe (§12.4 of the multiplayer UI plan): a list of peer
 	// ids this connection declares as friends, standing in for Steam's local friend list so the
 	// friend-lock join path has something to compare against without a real Steam session.
-	| { t: 'hello'; v: number; name: string; avatarUrl?: string; friends?: PeerId[] }
+	//
+	// `token` is the client's identity for a ban (`WsLobbyOpts.identityToken`). It is a secret
+	// between this client and the server: the server never repeats it to anyone, so it cannot be
+	// read off a member list and presented by someone else.
+	| { t: 'hello'; v: number; name: string; avatarUrl?: string; friends?: PeerId[]; token?: string }
 	| { t: 'listRooms'; rid: ReqId; filters?: RoomFilter[]; max?: number }
 	| { t: 'roomDetail'; rid: ReqId; id: RoomId }
 	| { t: 'createRoom'; rid: ReqId; opts: CreateRoomOpts }
-	| { t: 'joinRoom'; rid: ReqId; id: RoomId }
+	| { t: 'joinRoom'; rid: ReqId; id: RoomId; password?: string }
 	| { t: 'leaveRoom'; rid: ReqId }
 	| { t: 'setRoomData'; rid: ReqId; patch: Record<string, string | null> }
 	| { t: 'setSelfData'; rid: ReqId; patch: Record<string, string | null> }
 	| { t: 'setJoinable'; rid: ReqId; v: boolean }
-	| { t: 'kick'; rid: ReqId; target: PeerId; reason?: string }
+	| { t: 'kick'; rid: ReqId; target: PeerId; reason?: string; ban?: boolean }
 	| { t: 'transferHost'; rid: ReqId; target: PeerId }
 	/** My own declared friend list — mirrors Steam's `getFriends()`, self only, never someone else's. */
 	| { t: 'getFriends'; rid: ReqId }

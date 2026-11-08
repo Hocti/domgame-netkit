@@ -34,7 +34,9 @@ describe('ServerHub — hostile input', () => {
 		hubs.push(hub);
 		const { ws, say, sent } = fakeSocket();
 		hub.attach(ws, 'test');
-		expect(() => say({ t: 'hello', v: PROTOCOL_VERSION, name: { evil: true }, friends: 5, avatarUrl: 7 })).not.toThrow();
+		expect(() =>
+			say({ t: 'hello', v: PROTOCOL_VERSION, name: { evil: true }, friends: 5, avatarUrl: 7 })
+		).not.toThrow();
 		expect(sent).toContainEqual(expect.objectContaining({ t: 'welcome' }));
 		const peer = hub.snapshot().peers[0]!;
 		expect(peer.name).toBe('');
@@ -59,5 +61,14 @@ describe('ServerHub — hostile input', () => {
 		say({ t: 'hello', v: PROTOCOL_VERSION, name: 'a' });
 		expect(() => say({ t: 'create', rid: 1, opts: null })).not.toThrow();
 		expect(() => say({ t: 'sig', to: null, sig: undefined })).not.toThrow();
+	});
+
+	it('treats a malformed identity token as none, rather than banning by it', () => {
+		const hub = new ServerHub();
+		hubs.push(hub);
+		const { ws, say, sent } = fakeSocket();
+		hub.attach(ws, 'test');
+		expect(() => say({ t: 'hello', v: PROTOCOL_VERSION, name: 'a', token: { evil: true } })).not.toThrow();
+		expect(sent).toContainEqual(expect.objectContaining({ t: 'welcome' }));
 	});
 });

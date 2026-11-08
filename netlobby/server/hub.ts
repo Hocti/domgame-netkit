@@ -85,6 +85,11 @@ export class ServerHub {
 			roomMetadata: true,
 			invite: true,
 			kick: true,
+			// Both held by `RoomDirectory`, which only this process can read: the password is checked
+			// and the ban list consulted before a join is admitted, so a modified client changes
+			// neither. See `NetCaps.passwords` / `NetCaps.bans` for where each one stops.
+			passwords: true,
+			bans: true,
 			transferHost: true,
 			hostAutoMigrate: true,
 			unreliable: !honest,
@@ -130,6 +135,14 @@ export class ServerHub {
 				const friends = Array.isArray(msg.friends)
 					? msg.friends.filter((f): f is string => typeof f === 'string')
 					: [];
+				// Anything that is not a plausible token is treated as no token: the peer is then
+				// banned by connection, which is the weaker ban, never a wrong one.
+				const token =
+					typeof msg.token === 'string' &&
+					msg.token.length >= MIN_TOKEN_LENGTH &&
+					msg.token.length <= MAX_TOKEN_LENGTH
+						? msg.token
+						: undefined;
 				id = `p${this.nextPeer++}`;
 				const now = Date.now();
 				this.conns.set(id, {
@@ -142,7 +155,7 @@ export class ServerHub {
 					lastSeen: now,
 					friends,
 				});
-				this.dir.addPeer(id, name, avatarUrl);
+				this.dir.addPeer(id, name, avatarUrl, token);
 				this.sendTo(ws, { t: 'welcome', v: PROTOCOL_VERSION, id, caps: this.caps });
 				return;
 			}
@@ -337,7 +350,7 @@ export class ServerHub {
 				return { value: r.room, notices: r.notices };
 			}
 			case 'joinRoom': {
-				const r = this.dir.join(from, msg.id);
+				const r = this.dir.join(from, msg.id, msg.password);
 				return { value: r.room, notices: r.notices };
 			}
 			case 'leaveRoom':
@@ -349,7 +362,7 @@ export class ServerHub {
 			case 'setJoinable':
 				return { notices: this.dir.setJoinable(from, msg.v) };
 			case 'kick':
-				return { notices: this.dir.kick(from, msg.target) };
+				return { notices: this.dir.kick(from, msg.target, msg.ban === true) };
 			case 'transferHost':
 				return { notices: this.dir.transferHost(from, msg.target) };
 			case 'getFriends':
@@ -491,6 +504,9 @@ const HUB = 'hub';
 /** Caps on what a `hello` may ask every other peer to store and display. */
 const MAX_NAME_LENGTH = 64;
 const MAX_AVATAR_URL_LENGTH = 2048;
+/** An identity token shorter than this is too guessable to ban by; longer is a memory lever. */
+const MIN_TOKEN_LENGTH = 16;
+const MAX_TOKEN_LENGTH = 128;
 
 const rid = (m: C2S): number => ('rid' in m ? m.rid : 0);
 

@@ -39,8 +39,16 @@ export class RoomDirectory {
 
 	//peers=========================================================================
 
-	addPeer(id: PeerId, name: string, avatarUrl?: string): void {
-		this.peers.set(id, { id, name, avatarUrl, roomId: null, data: {} });
+	/**
+	 * `identity` is who this peer *is* for a ban, as opposed to which connection it arrived on —
+	 * see `NetCaps.bans`. Absent means the connection is all there is to go on, and a ban
+	 * against it lasts exactly as long as the connection does.
+	 */
+	addPeer(id: PeerId, name: string, avatarUrl?: string, identity?: string): void {
+		// Namespaced, so a client cannot present another connection's id as its token and have a
+		// ban against that connection land on itself, or the other way round.
+		const banKey = identity ? `k:${identity}` : `c:${id}`;
+		this.peers.set(id, { id, name, avatarUrl, banKey, roomId: null, data: {} });
 	}
 
 	/** Leave whatever room they were in, then forget them entirely. */
@@ -106,9 +114,12 @@ export class RoomDirectory {
 		if (this.opts.maxRooms !== undefined && this.rooms.size >= this.opts.maxRooms) {
 			throw new NetError(
 				'unsupported',
-				this.opts.maxRooms === 1 ? 'this server hosts a single room' : `this server hosts at most ${this.opts.maxRooms} rooms`
+				this.opts.maxRooms === 1
+					? 'this server hosts a single room'
+					: `this server hosts at most ${this.opts.maxRooms} rooms`
 			);
 		}
+		const password = checkPassword(opts.password);
 		const room: DirRoom = {
 			id: `${this.opts.roomIdPrefix ?? 'room'}-${this.nextRoom++}`,
 			name: opts.name,
@@ -118,6 +129,8 @@ export class RoomDirectory {
 			data: { ...(opts.data ?? {}) },
 			hostId: from,
 			members: [from],
+			password,
+			banned: new Set(),
 		};
 		this.rooms.set(room.id, room);
 		p.roomId = room.id;
@@ -125,12 +138,21 @@ export class RoomDirectory {
 		return { room: view, notices: [{ to: from, room: view, events: [] }] };
 	}
 
-	join(from: PeerId, id: RoomId): { room: RoomDetail; notices: Notice[] } {
+	join(from: PeerId, id: RoomId, password?: unknown): { room: RoomDetail; notices: Notice[] } {
 		const p = this.peer(from);
 		if (p.roomId) throw new NetError('already_in_room', 'leave the current room first');
 		const room = this.roomOrThrow(id);
+		// Before anything else, so a banned player is told the one thing that will not change —
+		// not "full", which invites them to try again later.
+		if (room.banned.has(p.banKey)) throw new NetError('banned', 'you were removed from this room');
 		if (!room.joinable) throw new NetError('room_locked', 'room is not accepting joiners');
 		if (room.members.length >= room.maxMembers) throw new NetError('room_full', 'room is full');
+		// Last, so `wrong_password` means exactly "everything else is fine — try another password",
+		// which is what a caller re-prompting on it needs it to mean. The message is fixed text:
+		// it reaches the joiner's log, and must not echo what they typed.
+		if (room.password !== undefined && !sameSecret(typeof password === 'string' ? password : '', room.password)) {
+			throw new NetError('wrong_password', 'wrong password');
+		}
 
 		room.members.push(from);
 		p.roomId = room.id;
@@ -220,13 +242,19 @@ export class RoomDirectory {
 		return this.toAll(room, (to) => ({ to, room: this.view(room), events: [] }));
 	}
 
-	kick(from: PeerId, target: PeerId): Notice[] {
+	/**
+	 * With `ban`, the target's identity is refused by {@link join} until the room is gone. The
+	 * list belongs to the room, not to its host, so it survives the host leaving or handing over —
+	 * and it dies with the room, which is the whole of "for the life of the room".
+	 */
+	kick(from: PeerId, target: PeerId, ban = false): Notice[] {
 		const room = this.roomOf(from);
 		if (room.hostId !== from) throw new NetError('not_host', 'only the host may kick');
 		if (target === from) throw new NetError('unsupported', 'cannot kick yourself');
 		if (!room.members.includes(target)) {
 			throw new NetError('no_such_peer', `${target} is not in this room`, { peer: target });
 		}
+		if (ban) room.banned.add(this.peer(target).banKey);
 		return this.leave(target, 'kicked');
 	}
 
@@ -249,6 +277,7 @@ export class RoomDirectory {
 			memberCount: room.members.length,
 			maxMembers: room.maxMembers,
 			joinable: room.joinable,
+			locked: room.password !== undefined,
 			data: { ...room.data },
 		};
 	}
@@ -261,6 +290,7 @@ export class RoomDirectory {
 			data: { ...room.data },
 			hostId: room.hostId,
 			joinable: room.joinable,
+			locked: room.password !== undefined,
 			members: room.members.map((m) => this.member(room, m)),
 		};
 	}
@@ -302,7 +332,15 @@ export class RoomDirectory {
  */
 export type Notice = { to: PeerId; room: RoomDetail | null; events: S2CEvent[] };
 
-type DirPeer = { id: PeerId; name: string; avatarUrl?: string; roomId: RoomId | null; data: Record<string, string> };
+type DirPeer = {
+	id: PeerId;
+	name: string;
+	avatarUrl?: string;
+	/** What a ban against this peer records — see {@link RoomDirectory.addPeer}. */
+	banKey: string;
+	roomId: RoomId | null;
+	data: Record<string, string>;
+};
 
 type DirRoom = {
 	id: RoomId;
@@ -314,7 +352,39 @@ type DirRoom = {
 	hostId: PeerId;
 	/** Join order — index 0 inherits the room if the host leaves. */
 	members: PeerId[];
+	/**
+	 * Kept as given, in memory, and never copied into a view. Hashing it here would protect
+	 * against nothing that matters: whoever can read this process's memory already *is* the
+	 * server, and can let anyone in. What matters is that it never leaves — see {@link view}.
+	 */
+	password: string | undefined;
+	/** Ban keys ({@link DirPeer.banKey}) refused by {@link RoomDirectory.join}. */
+	banned: Set<string>;
 };
+
+/** Long enough for any passphrase a person types; short enough not to be a memory lever. */
+const MAX_PASSWORD_LENGTH = 256;
+
+/** `undefined` for an open room. Untrusted input on the server, so the type is checked too. */
+function checkPassword(v: unknown): string | undefined {
+	if (v === undefined || v === null || v === '') return undefined;
+	if (typeof v !== 'string') throw new NetError('unsupported', 'password must be a string');
+	if (v.length > MAX_PASSWORD_LENGTH) {
+		throw new NetError('unsupported', `password must be at most ${MAX_PASSWORD_LENGTH} characters`);
+	}
+	return v;
+}
+
+/**
+ * Compare without returning early at the first difference. Whether a network timing attack on a
+ * game room's password is practical is beside the point; this costs nothing and removes the
+ * question.
+ */
+function sameSecret(a: string, b: string): boolean {
+	let diff = a.length ^ b.length;
+	for (let i = 0; i < b.length; i++) diff |= (a.charCodeAt(i) || 0) ^ b.charCodeAt(i);
+	return diff === 0;
+}
 
 function applyPatch(target: Record<string, string>, patch: Record<string, string | null>): void {
 	for (const [k, v] of Object.entries(patch)) {

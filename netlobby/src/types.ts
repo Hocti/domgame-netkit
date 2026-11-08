@@ -104,6 +104,12 @@ export type RoomBrief = {
 	maxMembers: number;
 	/** Whether the host currently accepts new members. List rows must not guess from metadata. */
 	joinable: boolean;
+	/**
+	 * The room has a join password that **this transport** checks ({@link NetCaps.passwords}).
+	 * This flag is all anyone outside the server ever learns about it — the password itself is in
+	 * no brief, no detail, no room data and no event. Always false where `caps.passwords` is.
+	 */
+	locked: boolean;
 	data: Readonly<Record<string, string>>;
 };
 
@@ -132,6 +138,29 @@ export type CreateRoomOpts = {
 	maxMembers: number;
 	visibility?: RoomVisibility;
 	data?: Record<string, string>;
+	/**
+	 * A join password the transport keeps and checks itself. `''` or absent = an open room.
+	 *
+	 * Only where {@link NetCaps.passwords} is true; elsewhere `createRoom` rejects with
+	 * `unsupported` rather than quietly opening a room its host believes is locked. It never
+	 * appears in room data, a brief, a detail or an event — joiners see {@link RoomBrief.locked}.
+	 * There is no way to change it afterwards, the same as `name` and `maxMembers`.
+	 */
+	password?: string;
+};
+
+export type JoinRoomOpts = {
+	/** Checked by the transport against {@link CreateRoomOpts.password}. Ignored by an open room. */
+	password?: string;
+};
+
+export type KickOpts = {
+	/**
+	 * Refuse this person for the rest of the room's life, not just this connection — see
+	 * {@link NetCaps.bans} for what "this person" means and where it stops. Ignored, and the kick
+	 * still happens, where `caps.bans` is false.
+	 */
+	ban?: boolean;
 };
 
 //connection state & errors=======================================================
@@ -153,6 +182,10 @@ export type NetErrorCode =
 	| 'room_full'
 	| 'room_gone'
 	| 'room_locked'
+	/** The room has a password and the one given (or none) is not it. Worth asking again. */
+	| 'wrong_password'
+	/** This identity was kicked from this room with `ban: true`. Not worth asking again. */
+	| 'banned'
 	| 'not_host'
 	| 'no_such_peer'
 	| 'msg_too_large'
@@ -201,6 +234,28 @@ export type NetCaps = {
 	/** Steam opens the friends overlay; others hand back a room code to share. */
 	invite: boolean;
 	kick: boolean;
+	/**
+	 * The transport itself checks a room's join password ({@link CreateRoomOpts.password}): a
+	 * wrong one is refused by whatever holds the room, not by the joining client, and nobody but
+	 * that holder ever sees it. The WebSocket server and loopback ✓. Steam ✗ — a lobby has no
+	 * join password, so a game there keeps its own in room data, readable by anyone who can list
+	 * the room, and checks it in the joining client. That is a lock on an honest client only.
+	 */
+	passwords: boolean;
+	/**
+	 * `kick(id, reason, { ban: true })` is enforced by the transport for the rest of the room's
+	 * life, against an identity the joining client cannot simply drop by reconnecting.
+	 *
+	 * On the WebSocket server that identity is the `WsLobbyOpts.identityToken` the client
+	 * presented in its handshake, or the connection when it presented none. A ban stops a player
+	 * pressing Join again, restarting, or reconnecting; it does not stop someone who clears their
+	 * storage or runs a modified client, because the token is the client's own. A server cannot
+	 * tell two people behind one address apart, and banning by address would ban the household,
+	 * the dorm and every player behind a carrier NAT or a reverse proxy along with them.
+	 *
+	 * Steam ✗: a steamId is already stable, so a game there keeps the ban list itself and re-kicks.
+	 */
+	bans: boolean;
 	transferHost: boolean;
 	/** The transport picks a new host by itself when the old one leaves (Steam lobbies do). */
 	hostAutoMigrate: boolean;
@@ -269,7 +324,8 @@ export interface INetLobby {
 	listRooms(opts?: ListRoomsOpts): Promise<RoomBrief[]>;
 	getRoomDetail(id: RoomId): Promise<RoomDetail>;
 	createRoom(opts: CreateRoomOpts): Promise<RoomDetail>;
-	joinRoom(id: RoomId): Promise<RoomDetail>;
+	/** Rejects `wrong_password` for a locked room and `banned` for an identity kicked with a ban. */
+	joinRoom(id: RoomId, opts?: JoinRoomOpts): Promise<RoomDetail>;
 	leaveRoom(): Promise<void>;
 
 	//shared state (see the file header: this is where lobby state belongs)
@@ -281,7 +337,7 @@ export interface INetLobby {
 	setJoinable(v: boolean): Promise<void>;
 
 	//administration
-	kick(id: PeerId, reason?: string): Promise<void>;
+	kick(id: PeerId, reason?: string, opts?: KickOpts): Promise<void>;
 	transferHost(id: PeerId): Promise<void>;
 
 	//messaging

@@ -20,6 +20,12 @@ export type Harness = {
 	make(n: number): Promise<INetLobby[]>;
 	/** Wait until nothing is in flight. Virtual time for loopback; a real delay for a socket. */
 	settle(): Promise<void>;
+	/**
+	 * Dispose `peer` and return a **new connection for the same person** — new peer id, same
+	 * identity — already `init()`ed. What a kicked player restarting the game looks like, and so
+	 * what a ban (`caps.bans`) has to survive. Omit it and the ban case is skipped.
+	 */
+	reconnect?(peer: INetLobby): Promise<INetLobby>;
 	teardown(): Promise<void> | void;
 };
 
@@ -101,7 +107,14 @@ export function runConformance(makeHarness: () => Promise<Harness> | Harness): v
 				expect(await b!.listRooms({ filters: [{ key: 'v', value: '1', cmp: 'gt' }] })).toHaveLength(1);
 				expect(await b!.listRooms({ filters: [{ key: 'mode', value: 'chess', cmp: 'ne' }] })).toHaveLength(1);
 				expect(await b!.listRooms({ filters: [{ key: 'v', value: '3', cmp: 'lt' }] })).toHaveLength(1);
-				expect(await b!.listRooms({ filters: [{ key: 'v', value: '3', cmp: 'lt' }, { key: 'mode', value: 'chess' }] })).toHaveLength(0);
+				expect(
+					await b!.listRooms({
+						filters: [
+							{ key: 'v', value: '3', cmp: 'lt' },
+							{ key: 'mode', value: 'chess' },
+						],
+					})
+				).toHaveLength(0);
 				// A key nobody wrote: 'eq'/'ne' compare against undefined, 'lt'/'gt' never match it.
 				expect(await b!.listRooms({ filters: [{ key: 'nope', value: 'x', cmp: 'ne' }] })).toHaveLength(1);
 				expect(await b!.listRooms({ filters: [{ key: 'nope', value: '1', cmp: 'gt' }] })).toHaveLength(0);
@@ -133,7 +146,9 @@ export function runConformance(makeHarness: () => Promise<Harness> | Harness): v
 
 				// Already in a room: creating a second one must be refused, not silently swap the
 				// room out from under a game that is mid-lobby.
-				await expect(a!.createRoom({ name: 'x', maxMembers: 4 })).rejects.toMatchObject({ code: 'already_in_room' });
+				await expect(a!.createRoom({ name: 'x', maxMembers: 4 })).rejects.toMatchObject({
+					code: 'already_in_room',
+				});
 				await expect(b!.joinRoom(room.id)).rejects.toMatchObject({ code: 'already_in_room' });
 
 				await a!.setJoinable(false);
@@ -261,6 +276,120 @@ export function runConformance(makeHarness: () => Promise<Harness> | Harness): v
 				expect(await left).toMatchObject({ id: b!.self!.id, reason: 'kicked' });
 				expect(b!.room).toBeNull();
 				expect(a!.room!.members).toHaveLength(1);
+			});
+		});
+
+		it('a room password is checked by the transport and never leaves it', async () => {
+			await withPeers(3, async ([a, b, c], h) => {
+				if (!a!.caps.passwords) {
+					// Refused, not dropped: a room opened without the lock its host asked for is the
+					// one outcome worse than an error.
+					await expect(
+						a!.createRoom({ name: 'r', maxMembers: 4, password: 'hunter2' })
+					).rejects.toMatchObject({
+						code: 'unsupported',
+					});
+					return;
+				}
+				const secret = 'hunter2-correct-horse';
+				const room = await a!.createRoom({
+					name: 'r',
+					maxMembers: 4,
+					password: secret,
+					data: { mode: 'pong' },
+				});
+				await h.settle();
+				expect(room.locked).toBe(true);
+				expect(a!.room!.locked).toBe(true);
+
+				// Everything a non-member can see says "locked" and nothing more.
+				const detail = await b!.getRoomDetail(room.id);
+				expect(detail.locked).toBe(true);
+				expect(JSON.stringify(detail)).not.toContain(secret);
+				if (b!.caps.listRooms) {
+					const brief = (await b!.listRooms()).find((r) => r.id === room.id)!;
+					expect(brief.locked).toBe(true);
+					expect(JSON.stringify(brief)).not.toContain(secret);
+				}
+
+				// Refused by whatever holds the room — the joining client has nothing to compare.
+				await expect(b!.joinRoom(room.id)).rejects.toMatchObject({ code: 'wrong_password' });
+				await expect(b!.joinRoom(room.id, { password: 'hunter2' })).rejects.toMatchObject({
+					code: 'wrong_password',
+				});
+				expect(a!.room!.members).toHaveLength(1);
+				expect(b!.room).toBeNull();
+
+				const joined = once(a!, 'memberJoin');
+				await b!.joinRoom(room.id, { password: secret });
+				await joined;
+				await h.settle();
+				expect(b!.room!.locked).toBe(true);
+				// Not even a member is told it — knowing the way in is not the same as being in.
+				expect(JSON.stringify(b!.room)).not.toContain(secret);
+
+				// The ordinary refusals still win over a password question: a full room is full,
+				// whatever the joiner typed.
+				await a!.setJoinable(false);
+				await h.settle();
+				await expect(c!.joinRoom(room.id, { password: 'nope' })).rejects.toMatchObject({ code: 'room_locked' });
+
+				// An open room ignores a stray password rather than refusing the joiner.
+				await b!.leaveRoom();
+				const open = await b!.createRoom({ name: 'open', maxMembers: 4 });
+				expect(open.locked).toBe(false);
+				await c!.joinRoom(open.id, { password: 'anything' });
+				expect(c!.room!.id).toBe(open.id);
+			});
+		});
+
+		it('a ban outlives the connection it was issued against', async () => {
+			await withPeers(3, async ([a, b, c], h) => {
+				const room = await a!.createRoom({ name: 'r', maxMembers: 4 });
+				await b!.joinRoom(room.id);
+				await c!.joinRoom(room.id);
+				await h.settle();
+				if (!a!.caps.kick || !h.reconnect) return;
+
+				const kicked = once(b!, 'roomClosed');
+				await a!.kick(b!.self!.id, 'griefing', { ban: true });
+				expect((await kicked).reason).toBe('kicked');
+				const oldId = b!.self!.id;
+				const again = await h.reconnect(b!);
+				expect(again.self!.id).not.toBe(oldId); // a new connection, which is the whole point
+
+				if (!a!.caps.bans) {
+					// Where the transport cannot hold a ban the kick still happened, and the game's own
+					// list is the only thing that would keep them out.
+					await again.joinRoom(room.id);
+					expect(again.room!.id).toBe(room.id);
+					return;
+				}
+				await expect(again.joinRoom(room.id)).rejects.toMatchObject({ code: 'banned' });
+
+				// The ban belongs to the room, not to the host who issued it.
+				const changed = once(c!, 'hostChanged');
+				await a!.leaveRoom();
+				expect((await changed).id).toBe(c!.self!.id);
+				await h.settle();
+				await expect(again.joinRoom(room.id)).rejects.toMatchObject({ code: 'banned' });
+				expect(c!.room!.members).toHaveLength(1);
+			});
+		});
+
+		it('a kick without a ban lets the player straight back in', async () => {
+			await withPeers(2, async ([a, b], h) => {
+				const room = await a!.createRoom({ name: 'r', maxMembers: 4 });
+				await b!.joinRoom(room.id);
+				await h.settle();
+				if (!a!.caps.kick) return;
+
+				await a!.kick(b!.self!.id);
+				await h.settle();
+				expect(b!.room).toBeNull();
+				const back = once(a!, 'memberJoin');
+				await b!.joinRoom(room.id);
+				expect((await back).id).toBe(b!.self!.id);
 			});
 		});
 
