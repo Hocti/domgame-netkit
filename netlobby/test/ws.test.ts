@@ -1,4 +1,5 @@
 import { createServer, type Server } from 'node:http';
+import { createServer as createTcpServer, type Socket } from 'node:net';
 import { afterAll, describe, expect, it } from 'vitest';
 import { ServerHub, type ServerHubOpts } from '../server/hub';
 import { WsSocket } from '../server/wsframe';
@@ -18,7 +19,9 @@ import { runConformance, type Harness } from './conformance';
 const started: { server: Server; hub: ServerHub }[] = [];
 
 /** A server on an ephemeral port, so tests never collide with a dev server someone left running. */
-async function startServer(opts: ServerHubOpts = {}): Promise<{ url: string; hub: ServerHub; stop: () => Promise<void> }> {
+async function startServer(
+	opts: ServerHubOpts = {}
+): Promise<{ url: string; hub: ServerHub; stop: () => Promise<void> }> {
 	const hub = new ServerHub(opts);
 	const server = createServer((_, res) => res.writeHead(404).end());
 	server.on('upgrade', (req, socket, head) => {
@@ -94,6 +97,47 @@ describe('websocket (honest relay, reliable-only)', () => {
 });
 
 describe('websocket transport specifics', () => {
+	/**
+	 * The unforwarded-port case, made deterministic: something accepts the TCP connection and then
+	 * says nothing, so the upgrade never completes. Without a deadline `init` would wait for the OS.
+	 */
+	async function silentServer(): Promise<{ url: string; stop: () => Promise<void> }> {
+		const sockets: Socket[] = [];
+		const server = createTcpServer((s) => sockets.push(s));
+		await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+		const port = (server.address() as { port: number }).port;
+		return {
+			url: `ws://127.0.0.1:${port}`,
+			stop: () =>
+				new Promise<void>((r) => {
+					for (const s of sockets) s.destroy();
+					server.close(() => r());
+				}),
+		};
+	}
+
+	it('gives up on a handshake that never completes, with a message a player can act on', async () => {
+		const { url, stop } = await silentServer();
+		const lobby = new WsLobby(url, { name: 'a', handshakeTimeoutMs: 150 });
+		const t0 = Date.now();
+		await expect(lobby.init()).rejects.toMatchObject({
+			code: 'transport',
+			message: expect.stringContaining('no answer'),
+		});
+		expect(Date.now() - t0).toBeLessThan(2000);
+		lobby.dispose();
+		await stop();
+	});
+
+	it('a dispose while connecting rejects the pending init instead of leaving it hanging', async () => {
+		const { url, stop } = await silentServer();
+		const lobby = new WsLobby(url, { name: 'a', handshakeTimeoutMs: 0 });
+		const pending = lobby.init();
+		setTimeout(() => lobby.dispose(), 50);
+		await expect(pending).rejects.toMatchObject({ code: 'transport' });
+		await stop();
+	});
+
 	/**
 	 * A lobby client is *silent while it waits*, which is most of the time it exists: sitting in a
 	 * waiting room for someone else to press Ready sends nothing at all. The server cannot tell

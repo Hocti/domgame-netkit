@@ -109,9 +109,30 @@ export class WsLobby extends BaseLobby implements INetLobby {
 			ws.binaryType = 'arraybuffer';
 			this.ws = ws;
 
+			// A port nobody forwarded does not refuse: the SYN vanishes and the OS retries for
+			// anywhere between twenty seconds and two minutes before the socket errors. A player
+			// staring at "connecting…" for that long assumes the game has hung. So the handshake
+			// — TCP, upgrade, `hello`, `welcome` — gets one deadline, and missing it is an ordinary
+			// transport failure with a message that says what probably happened.
+			const deadline = this.opts.handshakeTimeoutMs ?? 10_000;
+			let timer: ReturnType<typeof setTimeout> | null = null;
 			const fail = (message: string): void => {
+				if (timer) clearTimeout(timer);
+				timer = null;
 				reject(new NetError('transport', message, { fatal: true }));
 			};
+			if (deadline > 0)
+				timer = setTimeout(() => {
+					timer = null;
+					if (this._self) return;
+					fail(
+						`no answer from ${this.url} within ${Math.round(deadline / 1000)} s — is the address right, and the port open?`
+					);
+					// After rejecting, so the close that follows finds the promise already settled.
+					ws.onclose = null;
+					ws.close();
+					if (this.ws === ws) this.ws = null;
+				}, deadline);
 
 			ws.onopen = () =>
 				this.sendText({
@@ -141,13 +162,16 @@ export class WsLobby extends BaseLobby implements INetLobby {
 					const msg = decodeText<S2C>(e.data);
 					if (!msg) return;
 					if (msg.t === 'welcome') {
-						if (msg.v !== PROTOCOL_VERSION) return fail(`server speaks protocol ${msg.v}, this client speaks ${PROTOCOL_VERSION}`);
+						if (msg.v !== PROTOCOL_VERSION)
+							return fail(`server speaks protocol ${msg.v}, this client speaks ${PROTOCOL_VERSION}`);
 						this._self = { id: msg.id, name: this.opts.name, avatarUrl: this.opts.avatarUrl };
 						// Before caps are published: `startMesh` decides whether there is a fast lane at
 						// all, and that answer is what makes `caps.unreliable` true.
 						this.startMesh();
 						this._caps = this.mesh ? { ...msg.caps, unreliable: true } : msg.caps;
 						this.startKeepalive();
+						if (timer) clearTimeout(timer);
+						timer = null;
 						resolve(this._self);
 						return;
 					}
@@ -201,7 +225,9 @@ export class WsLobby extends BaseLobby implements INetLobby {
 	/** Every peer in the room and its current lane, for a diagnostics table. */
 	links(): { id: PeerId; link: RtcLink }[] {
 		const self = this._self?.id;
-		return (this._room?.members ?? []).filter((m) => m.id !== self).map((m) => ({ id: m.id, link: this.linkOf(m.id) }));
+		return (this._room?.members ?? [])
+			.filter((m) => m.id !== self)
+			.map((m) => ({ id: m.id, link: this.linkOf(m.id) }));
 	}
 
 	/** Fires whenever one peer changes lane. Same {@link Off} convention as `on()`. */
@@ -295,7 +321,12 @@ export class WsLobby extends BaseLobby implements INetLobby {
 	//rooms=========================================================================
 
 	listRooms(opts: ListRoomsOpts = {}): Promise<RoomBrief[]> {
-		return this.request<RoomBrief[]>((rid) => ({ t: 'listRooms', rid, filters: opts.filters as never, max: opts.max }));
+		return this.request<RoomBrief[]>((rid) => ({
+			t: 'listRooms',
+			rid,
+			filters: opts.filters as never,
+			max: opts.max,
+		}));
 	}
 
 	getRoomDetail(id: RoomId): Promise<RoomDetail> {
@@ -487,6 +518,12 @@ export type WsLobbyOpts = {
 	name: string;
 	avatarUrl?: string;
 	requestTimeoutMs?: number;
+	/**
+	 * How long {@link WsLobby.init} waits for the whole handshake (socket open, `welcome`) before
+	 * giving up. Default 10 s; `0` waits for the OS, which on an unforwarded port can be minutes.
+	 * To give up sooner on the player's say-so, `dispose()` the lobby: a pending `init` rejects.
+	 */
+	handshakeTimeoutMs?: number;
 	friends?: PeerId[];
 	/** How often to say "still here"; `0` disables it. See {@link WsLobby.startKeepalive}. */
 	keepaliveMs?: number;
