@@ -103,51 +103,71 @@ export class ServerHub {
 	/** Take over a freshly upgraded socket. The peer exists only once it says `hello`. */
 	attach(ws: WsLike, remote: string): void {
 		let id: PeerId | null = null;
-		ws.on({
-			text: (s) => {
-				const msg = decodeText<C2S>(s);
-				if (!msg) return;
-				if (msg.t === 'hello') {
-					if (id) return;
-					if (msg.v !== PROTOCOL_VERSION) {
-						// Refuse loudly. A protocol that silently half-works is far worse to debug
-						// than one that says "you are version 1, I speak 2".
-						this.sendTo(ws, {
-							t: 'err',
-							code: 'unsupported',
-							message: `protocol ${msg.v} — this server speaks ${PROTOCOL_VERSION}`,
-							fatal: true,
-						});
-						ws.close(1002);
-						return;
-					}
-					id = `p${this.nextPeer++}`;
-					const now = Date.now();
-					this.conns.set(id, {
-						id,
-						ws,
-						name: msg.name,
-						remote,
-						frozen: false,
-						since: now,
-						lastSeen: now,
-						friends: [...(msg.friends ?? [])],
+		const handleText = (s: string): void => {
+			const msg = decodeText<C2S>(s);
+			if (!msg) return;
+			if (msg.t === 'hello') {
+				if (id) return;
+				if (msg.v !== PROTOCOL_VERSION) {
+					// Refuse loudly. A protocol that silently half-works is far worse to debug
+					// than one that says "you are version 1, I speak 2".
+					this.sendTo(ws, {
+						t: 'err',
+						code: 'unsupported',
+						message: `protocol ${msg.v} — this server speaks ${PROTOCOL_VERSION}`,
+						fatal: true,
 					});
-					this.dir.addPeer(id, msg.name, msg.avatarUrl);
-					this.sendTo(ws, { t: 'welcome', v: PROTOCOL_VERSION, id, caps: this.caps });
+					ws.close(1002);
 					return;
 				}
-				if (!id) return; // anything before hello is ignored
-				const c = this.conns.get(id);
-				if (c) c.lastSeen = Date.now();
-				// A keepalive is only ever the frame itself — `lastSeen` above is the whole point of
-				// it, and it carries no `rid`, so it must not reach `onRequest` (which would answer a
-				// request that was never made).
-				if (msg.t === 'keepalive') return;
-				// Signalling carries no `rid` either, and routing it through `onRequest` would answer
-				// a call nobody made. It is a forward, not a request.
-				if (msg.t === 'sig') return this.onSignal(id, msg.to, msg.sig);
-				this.onRequest(id, msg);
+				// Untrusted JSON: a `friends` that is not an array, or a `name` that is not a string,
+				// would otherwise throw below or travel on to every other peer in this shape.
+				const name = typeof msg.name === 'string' ? msg.name.slice(0, MAX_NAME_LENGTH) : '';
+				const avatarUrl =
+					typeof msg.avatarUrl === 'string' && msg.avatarUrl.length <= MAX_AVATAR_URL_LENGTH
+						? msg.avatarUrl
+						: undefined;
+				const friends = Array.isArray(msg.friends)
+					? msg.friends.filter((f): f is string => typeof f === 'string')
+					: [];
+				id = `p${this.nextPeer++}`;
+				const now = Date.now();
+				this.conns.set(id, {
+					id,
+					ws,
+					name,
+					remote,
+					frozen: false,
+					since: now,
+					lastSeen: now,
+					friends,
+				});
+				this.dir.addPeer(id, name, avatarUrl);
+				this.sendTo(ws, { t: 'welcome', v: PROTOCOL_VERSION, id, caps: this.caps });
+				return;
+			}
+			if (!id) return; // anything before hello is ignored
+			const c = this.conns.get(id);
+			if (c) c.lastSeen = Date.now();
+			// A keepalive is only ever the frame itself — `lastSeen` above is the whole point of
+			// it, and it carries no `rid`, so it must not reach `onRequest` (which would answer a
+			// request that was never made).
+			if (msg.t === 'keepalive') return;
+			// Signalling carries no `rid` either, and routing it through `onRequest` would answer
+			// a call nobody made. It is a forward, not a request.
+			if (msg.t === 'sig') return this.onSignal(id, msg.to, msg.sig);
+			this.onRequest(id, msg);
+		};
+		ws.on({
+			text: (s) => {
+				// Network input. Under node a throw here is an uncaught exception, and when a player's
+				// game hosts this server that process is their Electron main process — so a malformed
+				// message must cost the sender its message, never everyone their server.
+				try {
+					handleText(s);
+				} catch (err) {
+					console.warn(`[netlobby] dropped a malformed message from ${id ?? remote}:`, err);
+				}
 			},
 			binary: (b) => {
 				if (!id) return;
@@ -294,7 +314,14 @@ export class ServerHub {
 				this.route(from, notices, () => this.reply(from, { t: 'res', rid: rid(msg), ok: true, value }));
 			} catch (e) {
 				const err = e instanceof NetError ? e : new NetError('transport', String(e));
-				this.reply(from, { t: 'res', rid: rid(msg), ok: false, code: err.code, message: err.message, peer: err.peer });
+				this.reply(from, {
+					t: 'res',
+					rid: rid(msg),
+					ok: false,
+					code: err.code,
+					message: err.message,
+					peer: err.peer,
+				});
 			}
 		});
 	}
@@ -398,7 +425,13 @@ export class ServerHub {
 		const targets = d.peer === 'all' ? this.dir.othersInRoom(from) : [d.peer];
 		for (const to of targets) {
 			if (!this.dir.isTogether(from, to)) {
-				this.reply(from, { t: 'err', code: 'no_such_peer', message: `${to} is not in this room`, peer: to, fatal: false });
+				this.reply(from, {
+					t: 'err',
+					code: 'no_such_peer',
+					message: `${to} is not in this room`,
+					peer: to,
+					fatal: false,
+				});
 				continue;
 			}
 			const frame = encodeData(from, d.ch, effective, d.payload);
@@ -455,6 +488,9 @@ export class ServerHub {
 }
 
 const HUB = 'hub';
+/** Caps on what a `hello` may ask every other peer to store and display. */
+const MAX_NAME_LENGTH = 64;
+const MAX_AVATAR_URL_LENGTH = 2048;
 
 const rid = (m: C2S): number => ('rid' in m ? m.rid : 0);
 
