@@ -9,7 +9,7 @@ const win = () => window as TestWindow;
 
 const room = (): SteamNetRoom => ({
 	id: 'lobby-1',
-	name: 'Pong friends',
+	name: 'Friday friends',
 	maxMembers: 4,
 	joinable: true,
 	hostId: '1',
@@ -25,7 +25,14 @@ function bridge(): { api: SteamNetBridge; fire(event: SteamNetEvent): void } {
 	const api: SteamNetBridge = {
 		init: vi.fn(async () => ({ id: '1', name: 'Host' })),
 		listRooms: vi.fn(async () => [
-			{ id: 'lobby-1', name: 'Pong friends', maxMembers: 4, memberCount: 2, joinable: true, data: { mode: 'classic' } },
+			{
+				id: 'lobby-1',
+				name: 'Friday friends',
+				maxMembers: 4,
+				memberCount: 2,
+				joinable: true,
+				data: { mode: 'classic' },
+			},
 		]),
 		getRoom: vi.fn(async () => room()),
 		createRoom: vi.fn(async () => room()),
@@ -68,6 +75,8 @@ describe('SteamLobby', () => {
 			roomMetadata: true,
 			invite: true,
 			kick: false,
+			passwords: false,
+			bans: false,
 			transferHost: true,
 			hostAutoMigrate: true,
 			unreliable: true,
@@ -83,6 +92,17 @@ describe('SteamLobby', () => {
 
 		lobby!.send('2', 1, new Uint8Array([3, 4]), 'reliable');
 		await vi.waitFor(() => expect(fake.api.send).toHaveBeenCalledWith('2', 1, [3, 4], 'reliable'));
+	});
+
+	it("passes the game's own lobby protocol tag to every list and create", async () => {
+		const fake = bridge();
+		win().__STEAM_API__ = { query: async () => emptySnapshot(480), net: fake.api };
+		const lobby = createSteamLobby({ protocol: 'some-game-v2' })!;
+		await lobby.init();
+		await lobby.listRooms();
+		await lobby.createRoom({ name: 'r', maxMembers: 2 });
+		expect(fake.api.listRooms).toHaveBeenCalledWith({ protocol: 'some-game-v2' });
+		expect(fake.api.createRoom).toHaveBeenCalledWith(expect.objectContaining({ protocol: 'some-game-v2' }));
 	});
 
 	it('turns main-process lobby snapshots into normal member and host events', async () => {

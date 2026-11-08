@@ -33,6 +33,10 @@ const CAPS: NetCaps = {
 	// Steamworks itself has no kick-lobby-member call. A host can close the lobby to joins or
 	// transfer ownership, but pretending that is kick would leave the other peer connected.
 	kick: false,
+	// A Steam lobby has no join password and no ban list of its own. The game keeps both in lobby
+	// data and checks them in the client — a lock on an honest client only (see `NetCaps`).
+	passwords: false,
+	bans: false,
 	transferHost: true,
 	hostAutoMigrate: true,
 	unreliable: true,
@@ -62,6 +66,7 @@ function room(room: SteamNetRoom): RoomDetail {
 		members: room.members.map(member),
 		hostId: room.hostId,
 		joinable: room.joinable,
+		locked: false,
 	};
 }
 
@@ -72,6 +77,7 @@ function brief(value: SteamNetRoomBrief): RoomBrief {
 		memberCount: value.memberCount,
 		maxMembers: value.maxMembers,
 		joinable: value.joinable,
+		locked: false,
 		data: value.data,
 	};
 }
@@ -88,6 +94,17 @@ function matches(value: RoomBrief, opts?: ListRoomsOpts): boolean {
 	return true;
 }
 
+/** What a game tells the Steam adapter about itself. */
+export type SteamLobbyOptions = {
+	/**
+	 * The game's own lobby tag — e.g. `'my-game-v3'`, bumped whenever its wire format changes.
+	 * Lobbies are created carrying it and only lobbies carrying it are listed, so two games (or
+	 * two incompatible builds of one) sharing an appid never see each other. Omitted, steam_api's
+	 * neutral default applies, which only keeps unrelated apps' lobbies out.
+	 */
+	protocol?: string;
+};
+
 /** A live Steam lobby. Construct only through {@link createSteamLobby}. */
 export class SteamLobby implements INetLobby {
 	readonly caps = CAPS;
@@ -95,6 +112,8 @@ export class SteamLobby implements INetLobby {
 	private liveRoom: RoomDetail | null = null;
 	private readonly listeners = new Map<NetEventName, Set<(event: never) => void>>();
 	private offBridge: (() => void) | undefined;
+
+	constructor(private readonly options: SteamLobbyOptions = {}) {}
 
 	get self(): SelfInfo | null {
 		return this.selfInfo;
@@ -130,7 +149,9 @@ export class SteamLobby implements INetLobby {
 
 	async listRooms(opts?: ListRoomsOpts): Promise<RoomBrief[]> {
 		try {
-			const values = (await this.bridge().listRooms()).map(brief).filter((value) => matches(value, opts));
+			const values = (await this.bridge().listRooms({ protocol: this.options.protocol }))
+				.map(brief)
+				.filter((value) => matches(value, opts));
 			return opts?.max === undefined ? values : values.slice(0, Math.max(0, opts.max));
 		} catch (err) {
 			throw asError(err);
@@ -152,6 +173,7 @@ export class SteamLobby implements INetLobby {
 				maxMembers: opts.maxMembers,
 				visibility: opts.visibility ?? 'public',
 				data: opts.data ?? {},
+				protocol: this.options.protocol,
 			});
 			const next = room(value);
 			this.setRoom(next);
@@ -270,8 +292,7 @@ export class SteamLobby implements INetLobby {
 		else if (event.type === 'peer') this.emit('peerState', event);
 		else if (event.type === 'joinRequested') {
 			// transport.ts listens on the same bridge and owns the cross-screen direct-join flow.
-		}
-		else this.emit('error', { code: 'transport', message: event.message, peer: event.peer, fatal: event.fatal });
+		} else this.emit('error', { code: 'transport', message: event.message, peer: event.peer, fatal: event.fatal });
 	}
 
 	private setRoom(next: RoomDetail | null): void {
@@ -306,6 +327,6 @@ export class SteamLobby implements INetLobby {
 }
 
 /** `undefined` outside a live Steam shell; used by transport.ts to hide that impossible row. */
-export function createSteamLobby(): SteamLobby | undefined {
-	return steamNetBridge() ? new SteamLobby() : undefined;
+export function createSteamLobby(options: SteamLobbyOptions = {}): SteamLobby | undefined {
+	return steamNetBridge() ? new SteamLobby(options) : undefined;
 }
