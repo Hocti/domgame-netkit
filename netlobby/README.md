@@ -16,7 +16,7 @@ const guest = hub.createPeer({ name: 'mary' });
 await host.init();
 await guest.init();
 
-const room = await host.createRoom({ name: 'ranked', maxMembers: 4, data: { mode: 'pong' } });
+const room = await host.createRoom({ name: 'ranked', maxMembers: 4, data: { mode: 'versus' } });
 await guest.joinRoom(room.id);
 
 guest.on('message', (m) => console.log('got', m.data, 'from', m.from));

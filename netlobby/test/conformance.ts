@@ -95,23 +95,23 @@ export function runConformance(makeHarness: () => Promise<Harness> | Harness): v
 		it('lists rooms and honours metadata filters', async () => {
 			await withPeers(2, async ([a, b], h) => {
 				if (!a!.caps.listRooms) return;
-				await a!.createRoom({ name: 'r', maxMembers: 4, data: { mode: 'pong', v: '2' } });
+				await a!.createRoom({ name: 'r', maxMembers: 4, data: { mode: 'versus', v: '2' } });
 				await h.settle();
 
 				const all = await b!.listRooms();
-				expect(all.some((r) => r.data.mode === 'pong')).toBe(true);
-				expect(all.find((r) => r.data.mode === 'pong')?.joinable).toBe(true);
+				expect(all.some((r) => r.data.mode === 'versus')).toBe(true);
+				expect(all.find((r) => r.data.mode === 'versus')?.joinable).toBe(true);
 
-				expect(await b!.listRooms({ filters: [{ key: 'mode', value: 'pong' }] })).toHaveLength(1);
-				expect(await b!.listRooms({ filters: [{ key: 'mode', value: 'chess' }] })).toHaveLength(0);
+				expect(await b!.listRooms({ filters: [{ key: 'mode', value: 'versus' }] })).toHaveLength(1);
+				expect(await b!.listRooms({ filters: [{ key: 'mode', value: 'coop' }] })).toHaveLength(0);
 				expect(await b!.listRooms({ filters: [{ key: 'v', value: '1', cmp: 'gt' }] })).toHaveLength(1);
-				expect(await b!.listRooms({ filters: [{ key: 'mode', value: 'chess', cmp: 'ne' }] })).toHaveLength(1);
+				expect(await b!.listRooms({ filters: [{ key: 'mode', value: 'coop', cmp: 'ne' }] })).toHaveLength(1);
 				expect(await b!.listRooms({ filters: [{ key: 'v', value: '3', cmp: 'lt' }] })).toHaveLength(1);
 				expect(
 					await b!.listRooms({
 						filters: [
 							{ key: 'v', value: '3', cmp: 'lt' },
-							{ key: 'mode', value: 'chess' },
+							{ key: 'mode', value: 'coop' },
 						],
 					})
 				).toHaveLength(0);
@@ -296,7 +296,7 @@ export function runConformance(makeHarness: () => Promise<Harness> | Harness): v
 					name: 'r',
 					maxMembers: 4,
 					password: secret,
-					data: { mode: 'pong' },
+					data: { mode: 'versus' },
 				});
 				await h.settle();
 				expect(room.locked).toBe(true);
