@@ -1,7 +1,16 @@
 # Lifecycle
 
-Construct transport adapters and codecs, then create authority, start, pulse, checkpoint, and
-optional rollback components. Compose them, attach reliable lane handlers, report loading, and
-call `ready()`. Only simulate after the start barrier reaches `running`. During play call `tick()`
-from a clock that continues when rAF is withheld. Route host migration through a higher session
-term and a validated migration checkpoint before resuming. Dispose the runtime before transport.
+1. The lobby settles the match. The host stamps a seed into its config; each machine builds its own
+   config (only `controllerIndex` differs) and the `owners` list (`seatOwners`).
+2. Construct a `MatchSession` and a `MatchRunner`; set `runner.session`, call `runner.wire(session)`
+   and `session.onStart(() => runner.start())`.
+3. On `session.onConfig(cfg)` — at once on the host, when `init` lands on a guest — build the
+   simulation from `cfg`, set `runner.game`, put the view on screen, then `session.declareReady()`.
+4. Every tick of a clock that keeps running when `requestAnimationFrame` is withheld, call
+   `runner.advance(sample)` and draw unless it answers `'handshake'` or `'finished'`. Sounds and
+   results go in the `present` hook; re-presentation after a hard jump in `onJump`.
+5. Pause through `session.requestPause(frame)` / `requestResume()`; tell the runner with
+   `pauseChanged(paused)`. Drop departed peers with `runner.dropPeer(id)`; on a host's departure
+   try `session.migrateHost(successor)`, else end the match.
+6. Leaving: `session.declareLeaving()`, then `runner.dispose()` (disposes the session) before the
+   transport.

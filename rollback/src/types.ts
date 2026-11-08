@@ -1,7 +1,7 @@
 // The one contract this whole package rests on. Deliberately not `modelstategame`'s own
 // `StateGame`: keeping the structural seam avoids coupling two independently useful libraries.
 // Matching `StateGame`'s method names/shapes exactly is
-// what lets a game already built on `StateGame` (`PongGame`, for one) satisfy this interface
+// what lets a game already built on `StateGame` (the multiplayer template's, for one) satisfy this interface
 // structurally, with no wrapper class — the game wires the two together, this package never
 // imports the game's own base class.
 

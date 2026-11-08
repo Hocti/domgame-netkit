@@ -1,5 +1,17 @@
 # `@hocti/netplay`
 
-Thin composer only. It may compose reusable `libs/` lifecycle calls but must not absorb transport,
-game, UI, renderer, shell, Steam, or policy implementation. Keep all underlying components public
-so the façade never becomes a new monolith.
+The match layer every deterministic game on this framework imports: `MatchSession` (protocol),
+`RollbackDriver` (prediction), `MatchRunner` (frame loop). Depends on `framesync` and `rollback`
+only.
+
+- **Knows no game.** Everything game-specific arrives through `MatchGame` (frame length, idle input,
+  input/config/state codecs, `hashState`). Never name a particular game, screen or key binding here.
+- **No global state, no template tooling.** Dev panels and logs subscribe through the optional
+  `MatchObserver`; a game keeps its own "active session" registry if it needs one.
+- **Never drives a clock.** `MatchRunner.advance` is called from the game's own tick source, which
+  must keep running when `requestAnimationFrame` is withheld (root AGENTS.md rule 17).
+- **Wire constants are protocol.** Everything in `src/tuning.ts` must match on every machine; change
+  them as a protocol change, not a tweak.
+- Tests use neutral games (`test/fixtures.ts`). End-to-end tests with a real game belong to that
+  game. The template consumes `dist/` types: run `pnpm --filter @hocti/netplay build` after
+  changing the public API.

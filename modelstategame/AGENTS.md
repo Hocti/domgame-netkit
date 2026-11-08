@@ -25,11 +25,11 @@ and are all there to make it safe for rollback netcode and for a browser bundle.
 3. **No renderer, no audio, no clock, no `Math.random()` inside the state game.** Side effects
    leave through the state (an events array the presentation layer reads), never through a call.
 
-## Changes from the fighter25d original
+## Changes from the original engine
 
 - **`StateGame` no longer constrains its const type** to `constTypeBase`. It never reads
   `fullConst` — only the game's own `processFrameInner` does — so the constraint bought nothing
-  and forced every model-free game (Pong's constants are a TypeScript table) to carry a
+  and forced every model-free game (one whose constants are a TypeScript table) to carry a
   `modelIds` field. `constTypeBase` is still exported to intersect into a const type that *is*
   model-driven.
 - `StateGame.addModel()` / `attachModel()` dropped with it: they were thin wrappers over

@@ -1,6 +1,7 @@
 # Headless CLI room
 
-Use a WebSocket `INetLobby` adapter for membership and bytes. Construct `HostAuthority` with a
-plain JSON shared state, `StartBarrier` with JSON codecs, and `PulseSession` with an injected
-monotonic clock. Omit `RollbackSession` for strict lockstep. Route stdin into intents; print
-authority snapshots after each ordered command. No DOM package is required.
+Wrap a WebSocket `INetLobby` adapter as a `MatchLink`, build a `MatchSession` and a `MatchRunner`,
+and drive the runner from any steady timer — a Node process is not throttled the way a background
+tab is. Keep the rollback budget at zero for strict lockstep. Route stdin into the runner's
+`sample` callback and print `runner.game.fullState` from `present`. No DOM package is required —
+`examples/cli.ts` is the same shape over an in-memory link.

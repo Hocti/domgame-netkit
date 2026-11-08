@@ -1,14 +1,67 @@
 # API
 
-`composeNetplay(components)` returns `NetplayRuntime`. Components are a `HostReplica`,
-`StartBarrier`, `PulseSession`, `CheckpointSession`, and optional `RollbackSession`.
+Everything is exported from the package root.
 
-- `ready()` declares local loading complete.
-- `reportLoading(progress)` reports a finite `0..1` loading value through the start barrier.
-- `receiveControl(from, bytes)` tries the start decoder, then the pulse decoder.
-- `receiveBulk(from, bytes)` validates and applies checkpoint traffic.
-- `tick(frame?)` advances the pulse frame and liveness/tuning work.
-- `dispose()` disposes start and pulse timers. Transport and simulation lifetime remain caller-owned.
+## Game and transport ports
 
-The `host`, `rollback`, and complete `components` references remain available; the façade never
-hides lower-level APIs or catches their programmer errors.
+- `MatchGame<Config, Input>` — `frameMs`, `idleInput`, `inputCodec` (fixed-width `framesync`
+  codec), `configCodec` (validates the host's `init`), `hashState(state)`; optional `stateCodec`,
+  `modelHash()`, `describeInput(input)`.
+- `MatchConfigShape` — what the layer reads of a config: optional `seed`, and
+  `players[i].controllerIndex` (kept per machine when a guest adopts the host's config).
+- `MatchLink` — `selfId`, `unreliableOk`, `maxUnreliableBytes`, optional `topology`,
+  `send(to, ch, data, reliable)`, `onMessage(cb)`. `MatchChannel` names the three channels used.
+
+## `MatchSession<Config, Input>`
+
+Constructed with `{ game, link, isHost, hostId, peerIds, owners, config, clock?, initialTuning?,
+term?, observer? }`. `seatOwners(seatMemberIds, cpuCount)` builds `owners`.
+
+- Handshake: `onConfig`, `declareReady`, `onStart`, `stage`, `config`.
+- Input: `sendLocalInput(frame, inputs)`, `flush()`, `have(frame)`, `inputsFor(frame)`,
+  `partialRowFor(frame)`, `forget(before)`, `noteFrame(frame, state)`.
+- Pulse: `tick()`, `inputDelay`, `rollbackFrames`, `setTuning`, `setAutoTuning`, `autoDelay`,
+  `autoRollback`, `onTuning`, `pings()`, `onDesync`.
+- Pause: `requestPause(frame)`, `requestResume()`, `mayResume()`, `pause`, `onPauseChange`,
+  `snapshot(fn)`, `onSync(cb)`.
+- Checkpoints and repair: `configureRecovery`, `publishCheckpoint`, `publishLoad`,
+  `noteStalled`, `noteProgress`, `requestResync`, `forceResync`, `stuckReport`.
+- Peers: `dropPeer`, `declareLeaving`, `onPeerLost`, `migrateHost`, `droppedPeers`,
+  `seatsForPeer`, `ownedSeats`, `seatCount`, `isCpuSeat`, `isHostMachine`.
+- Step mode: `requestStepMode`, `requestStep`, `onStepMode`, `onStep`, `stepMode`.
+- Regulation: `holdFrame()`, `frameAdvantage`.
+- `dispose()`.
+
+## `RollbackDriver<State, Input>`
+
+`new RollbackDriver(session, simulation, seats, isCpu)`. `advance(local)` → state or `'stall'`;
+`syncBudget()`, `confirmedState()`, `confirmedFrame`, `stateAt(frame)`, `recoverFrom(frame,
+state)`, `dropPeer(id)`.
+
+## `MatchRunner<State, Input, Game?, Config?>`
+
+`new MatchRunner(hooks)` with `frameSeconds`, `present(confirmed)`, and optional `onFrame`,
+`onJump`, `onRecovered`, `onStepModeChange`, `isCpuSeat`, `observer`, `now`.
+
+- Set `game`, `session` (owned: disposed by `dispose()`), and optionally `history`
+  (`FrameHistoryPort`, structurally `modelstategame`'s `FrameHistory`).
+- `wire(session)` registers the snapshot, hard-jump, recovery and step-mode callbacks; `start()`
+  from `session.onStart`.
+- `advance(sample)` → `'running' | 'inspecting' | 'handshake' | 'finished'`.
+- `pauseChanged(paused)`, `dropPeer(id)`, `afterJump()`, `commitLoad()`.
+- `toggleStepMode()`, `stepOnce()`, `moveInHistory(±1)`, `resumeFromHistory()`.
+- Read-only: `started`, `stepping`, `inspectingHistory`, `drivesFrames`.
+
+## `MatchObserver`
+
+Every hook optional and fire-and-forget: lifecycle (`attached`, `disposed`), wire (`packetSent`,
+`packetReceived`), pulse (`tuning`, `peerActivity`, `peerLost`), frame (`frame`, `frameHeld`,
+`waiting`, `stepMode`), faults (`pulseMismatch`, `checkpointMismatch`, `checkpointRejected`,
+`historyMismatch`, `historyRejoined`, `pauseSyncRefused`, `recovered`, `jumped`, `resynced`,
+`stuck`), runner (`hitch`, `stalling`, `progress`, `settled`, `stepCredit`).
+
+## Tuning
+
+`INPUT_DELAY`, `ROLLBACK_FRAMES`, `PULSE_MS`, `PEER_TIMEOUT_MS`, `PAUSE_SYNC_RETRY_MS`,
+`RESYNC_COOLDOWN_MS`, `STALL_STUCK_MS`, `MAX_TUNING_FRAMES`, `UI_MAX_TUNING_FRAMES`, and
+`autoTuning(srttMs, rttvarMs, max?, frameMs?)`.

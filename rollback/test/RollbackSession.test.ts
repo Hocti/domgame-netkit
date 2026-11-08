@@ -1,4 +1,4 @@
-// Proves the engine, not a game — a fake `Simulatable` deliberately unrelated to Pong. Each
+// Proves the engine, not a game — a fake `Simulatable` deliberately unrelated to any game. Each
 // "frame" of state is a running total plus a small seeded wobble per seat's input, so two runs
 // fed genuinely different input sequences are guaranteed to diverge (nothing here could pass by
 // coincidence), while a rewind-and-resim that ends up using the *same* inputs a straight run

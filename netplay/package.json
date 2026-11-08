@@ -1,7 +1,7 @@
 {
 	"name": "@hocti/netplay",
 	"version": "0.1.0",
-	"description": "Thin lifecycle composer for hostsession, framesync and rollback",
+	"description": "Game-agnostic match layer for deterministic multiplayer games: start handshake, input packets, pulse, pause/resync, checkpoints, rollback driver and frame runner",
 	"type": "module",
 	"module": "./dist/index.js",
 	"types": "./dist/index.d.ts",
@@ -18,13 +18,24 @@
 		"typecheck": "tsc --noEmit -p tsconfig.json",
 		"clean": "rm -rf dist .turbo"
 	},
-	"keywords": ["netplay", "rollback", "lockstep", "multiplayer"],
+	"keywords": [
+		"netplay",
+		"rollback",
+		"lockstep",
+		"multiplayer",
+		"netcode"
+	],
 	"author": "hocti",
 	"license": "MIT",
-	"files": ["dist", "docs", "README.md", "LICENSE", "package.json"],
+	"files": [
+		"dist",
+		"docs",
+		"README.md",
+		"LICENSE",
+		"package.json"
+	],
 	"dependencies": {
 		"framesync": "workspace:*",
-		"hostsession": "workspace:*",
 		"rollback": "workspace:*"
 	},
 	"devDependencies": {
