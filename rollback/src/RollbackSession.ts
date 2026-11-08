@@ -290,7 +290,10 @@ export class RollbackSession<S, I> {
 				continue;
 			}
 			if (this.droppedSeats.has(s)) {
-				row[s] = this.lastKnown[s] ?? this.idleInput;
+				// Input the seat really sent before the ruling still counts: a resimulation that
+				// rewinds behind the drop must replay it, not the held input, or this machine diverges
+				// from every peer that never had to rewind that far.
+				row[s] = confirmedRow?.[s] ?? this.lastKnown[s] ?? this.idleInput;
 				predicted[s] = false; // nothing will ever "confirm" this later — not a guess to reconcile
 				continue;
 			}

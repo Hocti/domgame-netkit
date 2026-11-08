@@ -45,7 +45,12 @@ export class NetplayRuntime<Config, State, Shared, Command, Input> {
 
 	/** Drive liveness/tuning and optionally advance the shared simulation frame number. */
 	tick(frame?: number): void {
-		if (frame !== undefined) this.components.pulse.advanceFrame(frame);
+		if (frame !== undefined) {
+			this.components.pulse.advanceFrame(frame);
+			// A periodic checkpoint that landed before this machine reached its frame is held until
+			// it does — without this call the held compare was never made.
+			this.components.checkpoint.advanceFrame(frame);
+		}
 		this.components.pulse.tick();
 	}
 

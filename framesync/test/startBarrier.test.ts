@@ -149,6 +149,16 @@ describe('StartBarrier', () => {
 		expect(host.stage).toBe('running');
 	});
 
+	it('does not start a host that is still loading when its last guest drops out', () => {
+		const clock = new ManualClock();
+		const ports = room(['A', 'B'], clock);
+		const host = new StartBarrier({ port: ports.A!, isHost: true, hostId: 'A', peerIds: ['A', 'B'], config: { seed: 'host', localPad: 0 }, codec, clock });
+		host.dropPeer('B');
+		expect(host.stage).not.toBe('running');
+		host.declareReady();
+		expect(host.stage).toBe('running');
+	});
+
 	it('reports bounded loading progress to the host without marking the guest ready', () => {
 		const clock = new ManualClock();
 		const ports = room(['A', 'B'], clock);

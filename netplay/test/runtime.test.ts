@@ -6,7 +6,7 @@ describe('NetplayRuntime', () => {
 		const host = { snapshot: { term: 0 } };
 		const start = { declareReady: vi.fn(), reportProgress: vi.fn(), receive: vi.fn(() => false), dispose: vi.fn() };
 		const pulse = { receive: vi.fn(() => true), advanceFrame: vi.fn(), tick: vi.fn(), dispose: vi.fn() };
-		const checkpoint = { receive: vi.fn(() => true) };
+		const checkpoint = { receive: vi.fn(() => true), advanceFrame: vi.fn() };
 		const runtime = composeNetplay({ host, start, pulse, checkpoint } as never);
 		runtime.ready();
 		runtime.reportLoading(0.5);
@@ -16,6 +16,7 @@ describe('NetplayRuntime', () => {
 		runtime.dispose();
 		expect(start.declareReady).toHaveBeenCalledOnce();
 		expect(pulse.advanceFrame).toHaveBeenCalledWith(42);
+		expect(checkpoint.advanceFrame).toHaveBeenCalledWith(42);
 		expect(start.dispose).toHaveBeenCalledOnce();
 		expect(pulse.dispose).toHaveBeenCalledOnce();
 	});

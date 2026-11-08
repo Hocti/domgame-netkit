@@ -88,6 +88,25 @@ describe('CheckpointSession', () => {
 		expect(recovered).toEqual([]);
 	});
 
+	it('keeps a deferred compare while the speculative tip is past it but the frame is not yet confirmed', () => {
+		// Under rollback `advanceFrame` is fed the tip, which runs ahead of the confirmed frontier;
+		// the frame the host named becomes answerable only a few frames after the tip passed it.
+		const world = room(['A', 'B']);
+		const host = new CheckpointSession({ port: world.ports.A!, isHost: true, hostId: 'A', codec, hashState: hash, modelHash: () => 'm1', term: () => 0 });
+		const guest = new CheckpointSession({ port: world.ports.B!, isHost: false, hostId: 'A', codec, hashState: hash, modelHash: () => 'm1', term: () => 0 });
+		world.listen('A', (from, data) => host.receive(from, data));
+		world.listen('B', (from, data) => guest.receive(from, data));
+		const matched: number[] = [];
+		let confirmed: State | undefined;
+		guest.configure({ stateAt: (frame) => (confirmed?.tick === frame ? confirmed : undefined), onMatch: (frame) => matched.push(frame), onRecover: () => {} });
+		host.publish('periodic', { frame: 9, state: { tick: 9, value: 4 }, watermarks: [9, 9], tuning: { delayFrames: 2, rollbackFrames: 4 } });
+		guest.advanceFrame(11);
+		guest.advanceFrame(12);
+		confirmed = { tick: 9, value: 4 };
+		guest.advanceFrame(13);
+		expect(matched).toEqual([9]);
+	});
+
 	it('gives up on a deferred compare once the frame is behind it and nothing retains it', () => {
 		const world = room(['A', 'B']);
 		const host = new CheckpointSession({ port: world.ports.A!, isHost: true, hostId: 'A', codec, hashState: hash, modelHash: () => 'm1', term: () => 0 });

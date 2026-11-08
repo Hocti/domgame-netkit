@@ -60,6 +60,10 @@ type CheckpointWire = {
 };
 type RequestWire = { t: 'cr'; frame: number };
 
+/** How far past a deferred periodic checkpoint's frame this machine may run before the compare
+ *  is abandoned — generous next to any rollback window, and a newer checkpoint supersedes it anyway. */
+const PERIODIC_HOLD_FRAMES = 240;
+
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
@@ -210,9 +214,12 @@ export class CheckpointSession<State> {
 		const pending = this.pendingPeriodic;
 		if (!pending) return;
 		if (this.comparePeriodic()) return;
-		// Past it and still unanswerable: nothing retains that frame any more, so there is nothing
+		// Still unanswerable well past it: nothing retains that frame any more, so there is nothing
 		// left to compare. Drop it rather than hold it forever — the next pulse names a newer frame.
-		if (frame > pending.frame) this.pendingPeriodic = null;
+		// Not dropped the moment `frame` passes it: under rollback `frame` is the speculative tip,
+		// and `stateAt` rightly declines to answer until the named frame is confirmed, which can be
+		// several frames after the tip went by.
+		if (frame > pending.frame + PERIODIC_HOLD_FRAMES) this.pendingPeriodic = null;
 	}
 
 	/** The compare itself, or `null` while the frame it names cannot be answered for. */

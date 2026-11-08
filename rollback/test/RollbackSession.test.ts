@@ -342,4 +342,30 @@ describe('RollbackSession', () => {
 		expect(session.recoverFrom(2, checkpoint)).toEqual(reference.fullState);
 		expect(sim.fullState).toEqual(reference.fullState);
 	});
+
+	it('a resimulation that rewinds behind a dropped seat replays the input it really sent, not its held input', () => {
+		// Seat 1 is confirmed to frame 6 and then dropped; seat 2 is late, and its frames 4–6 arrive
+		// after the drop and contradict the guess. The rewind to 4 must replay seat 1's real 4 and
+		// 5 — every peer that did not need that rewind kept them, so anything else is a divergence.
+		const sim = new Counter();
+		const session = new RollbackSession({ sim, seats: 3, startFrame: 0, idleInput: IDLE, isCpu: () => false, maxRollbackFrames: 4 });
+		const a = (f: number) => f % 3;
+		const b = (f: number) => (f * 7) % 5;
+		const c = (f: number) => (f * 3) % 4 + 1;
+		for (let f = 1; f <= 6; f++) {
+			session.setLocalInput(0, f, a(f));
+			session.receiveRemoteInput(1, f, b(f));
+			if (f <= 3) session.receiveRemoteInput(2, f, c(f));
+			expect(session.advance().stalled).toBe(false);
+		}
+		session.dropSeat(1);
+		for (let f = 4; f <= 6; f++) session.receiveRemoteInput(2, f, c(f));
+		session.setLocalInput(0, 7, a(7));
+		session.receiveRemoteInput(2, 7, c(7));
+		expect(session.advance().stalled).toBe(false); // reconciles 4–6, then simulates 7
+
+		const reference = new Counter();
+		for (let f = 1; f <= 6; f++) reference.processFrame([a(f), b(f), c(f)]);
+		expect(session.stateAt(6)).toEqual(reference.fullState);
+	});
 });

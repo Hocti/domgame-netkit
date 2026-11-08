@@ -147,7 +147,9 @@ export class StartBarrier<Config> {
 	dropPeer(id: string): void {
 		if (this.gone.has(id)) return;
 		this.gone.add(id);
-		if (this.isHost) this.ack(this.port.selfId);
+		// Only re-check: the host's own ack is `declareReady`'s to give. Acking self here would start
+		// the match on a host still loading, the moment its last guest dropped out.
+		if (this.isHost) this.maybeStart();
 	}
 
 	dispose(): void {
@@ -167,6 +169,11 @@ export class StartBarrier<Config> {
 	private ack(peer: string): void {
 		if (!this.isHost || this.stageValue === 'running') return;
 		this.acked.add(peer);
+		this.maybeStart();
+	}
+
+	private maybeStart(): void {
+		if (!this.isHost || this.stageValue === 'running') return;
 		if (!this.peerIds.every((id) => this.acked.has(id) || this.gone.has(id))) return;
 		this.send('all', { t: 's' });
 		this.start();
