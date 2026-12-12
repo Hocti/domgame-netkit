@@ -1,6 +1,7 @@
 # API
 
-Everything is exported from the package root.
+Everything below is exported from the package root. The simulator is a separate entry,
+`@hocti/netplay/lab` — see [LAB.md](LAB.md).
 
 ## Game and transport ports
 
@@ -24,8 +25,11 @@ term?, observer? }`. `seatOwners(seatMemberIds, cpuCount)` builds `owners`.
   `autoRollback`, `onTuning`, `pings()`, `onDesync`.
 - Pause: `requestPause(frame)`, `requestResume()`, `mayResume()`, `pause`, `onPauseChange`,
   `snapshot(fn)`, `onSync(cb)`.
-- Checkpoints and repair: `configureRecovery`, `publishCheckpoint`, `publishLoad`,
-  `noteStalled`, `noteProgress`, `requestResync`, `forceResync`, `stuckReport`.
+- Checkpoints and repair: `configureRecovery`, `publishCheckpoint` (periodic compare only),
+  `publishLoad`, `noteStalled`, `noteProgress`, `requestResync`, `forceResync(why, urgent?)`,
+  `stuckReport`. Every hard jump starts a new input timeline; datagrams from the old one are dropped.
+  A simulation state must survive JSON (finite numbers, no `undefined`): a host refuses to publish
+  one that does not, and reports it through `checkpointRejected`.
 - Peers: `dropPeer`, `declareLeaving`, `onPeerLost`, `migrateHost`, `droppedPeers`,
   `seatsForPeer`, `ownedSeats`, `seatCount`, `isCpuSeat`, `isHostMachine`.
 - Step mode: `requestStepMode`, `requestStep`, `onStepMode`, `onStep`, `stepMode`.
@@ -36,7 +40,11 @@ term?, observer? }`. `seatOwners(seatMemberIds, cpuCount)` builds `owners`.
 
 `new RollbackDriver(session, simulation, seats, isCpu)`. `advance(local)` → state or `'stall'`;
 `syncBudget()`, `confirmedState()`, `confirmedFrame`, `stateAt(frame)`, `recoverFrom(frame,
-state)`, `dropPeer(id)`.
+state)`, `dropPeer(id)`, `stats` (rollbacks, re-simulated frames, deepest rewind, guesses checked
+and wrong).
+
+A session row `f` is the input that turns state `f` into state `f + 1`, in lockstep and under the
+driver alike, so machines may arm prediction on different frames and still compute one match.
 
 ## `MatchRunner<State, Input, Game?, Config?>`
 
@@ -47,7 +55,8 @@ state)`, `dropPeer(id)`.
   (`FrameHistoryPort`, structurally `modelstategame`'s `FrameHistory`).
 - `wire(session)` registers the snapshot, hard-jump, recovery and step-mode callbacks; `start()`
   from `session.onStart`.
-- `advance(sample)` → `'running' | 'inspecting' | 'handshake' | 'finished'`.
+- `advance(sample)` → `'running' | 'inspecting' | 'handshake' | 'finished'`. `present` is handed
+  every confirmed frame once, in order — several in one call when a late packet confirms a run.
 - `pauseChanged(paused)`, `dropPeer(id)`, `afterJump()`, `commitLoad()`.
 - `toggleStepMode()`, `stepOnce()`, `moveInHistory(±1)`, `resumeFromHistory()`.
 - Read-only: `started`, `stepping`, `inspectingHistory`, `drivesFrames`.
@@ -58,7 +67,7 @@ Every hook optional and fire-and-forget: lifecycle (`attached`, `disposed`), wir
 `packetReceived`), pulse (`tuning`, `peerActivity`, `peerLost`), frame (`frame`, `frameHeld`,
 `waiting`, `stepMode`), faults (`pulseMismatch`, `checkpointMismatch`, `checkpointRejected`,
 `historyMismatch`, `historyRejoined`, `pauseSyncRefused`, `recovered`, `jumped`, `resynced`,
-`stuck`), runner (`hitch`, `stalling`, `progress`, `settled`, `stepCredit`).
+`stuck`), runner (`hitch`, `stalling`, `progress`, `settled`, `rolledBack`, `stepCredit`).
 
 ## Tuning
 

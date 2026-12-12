@@ -10,6 +10,11 @@
 			"types": "./dist/index.d.ts",
 			"development": "./src/index.ts",
 			"import": "./dist/index.js"
+		},
+		"./lab": {
+			"types": "./dist/lab/index.d.ts",
+			"development": "./src/lab/index.ts",
+			"import": "./dist/lab/index.js"
 		}
 	},
 	"scripts": {
@@ -39,6 +44,7 @@
 		"rollback": "workspace:*"
 	},
 	"devDependencies": {
+		"netlobby": "workspace:*",
 		"typescript": "latest",
 		"vitest": "^4.1.10"
 	}

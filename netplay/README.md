@@ -53,3 +53,7 @@ holds no global state.
 Out of scope: transports, lobbies, rendering, audio, UI, and the game's own rules.
 `examples/cli.ts` is a whole two-machine match in one process. See [docs/API.md](docs/API.md),
 [docs/LIFECYCLE.md](docs/LIFECYCLE.md) and [docs/ADAPTER.md](docs/ADAPTER.md).
+
+**Testing a match without two machines:** `@hocti/netplay/lab` runs N real sessions on virtual
+time over a simulated lossy link and checks sync, truth and presentation on every frame —
+[docs/LAB.md](docs/LAB.md).

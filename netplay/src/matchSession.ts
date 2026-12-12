@@ -80,6 +80,9 @@ const CH_INPUT = MatchChannel.input;
 const CH_CONTROL = MatchChannel.control;
 const CH_BULK = MatchChannel.bulk;
 
+/** Own samples kept behind the oldest one still being repeated — see `MatchSession.encode`. */
+const SENT_SLACK_FRAMES = 32;
+
 /** "I have stopped, at my frame `f`." Anyone may send it; see {@link MatchSession.requestPause}. */
 type PauseMsg = { t: 'p'; f: number };
 /** Host → all: pause on the embedded, validated confirmed checkpoint. */
@@ -205,9 +208,33 @@ export class MatchSession<Config extends MatchConfigShape = MatchConfigShape, In
 	private readonly peerIds: string[];
 	private readonly owners: (string | null)[];
 	private readonly peerIndex: number;
+	/** Newest row held *contiguously* for each peer's seats, by peer index. Sent on every packet,
+	 *  where it is an acknowledgement: the sender repeats everything past it. */
 	private readonly watermarks: number[];
+	/** Newest head row heard from each peer, gaps or not — how far that machine has got. */
+	private readonly heads: number[];
+	/** Each peer's own watermark row, as last heard: `ackMatrix[p][q]` is what `p` holds of `q`. */
 	private readonly ackMatrix: number[][];
 	private readonly relayedHead = new Map<number, number>();
+	/** Seat indices by peer index. */
+	private readonly slotsByPeer: number[][];
+	/**
+	 * Which re-founded input timeline this machine is on. Authored by the host with every hard jump
+	 * and adopted from its checkpoint; a datagram naming another one is from before a jump and is
+	 * dropped — see `InputRelayEnvelope.timeline`.
+	 */
+	private timeline = 0;
+	/** This machine's own samples by row, kept until every peer has acknowledged them: the rows a
+	 *  packet repeats. Separate from {@link frames}, which forgets a row as soon as it is simulated. */
+	private readonly sent = new Map<number, Input[]>();
+	/** The first row this machine sampled on this timeline. Rows before it are idle by agreement
+	 *  and are never put on the wire. */
+	private sentFrom: number;
+	/** Rows before this have been simulated and forgotten; one arriving late is refused. */
+	private floor = 0;
+	/** The newest of this machine's rows that has actually gone out. Several frames can run in one
+	 *  tick and only the newest packet is flushed, so "sampled" is not "sent". */
+	private wiredTo: number;
 	private readonly clock: SessionClock;
 	private readonly barrier: StartBarrier<Config>;
 	private readonly pulse: PulseSession<unknown>;
@@ -217,12 +244,16 @@ export class MatchSession<Config extends MatchConfigShape = MatchConfigShape, In
 	private readonly localConfig: Config;
 	/** The newest input packet, kept so a stalled machine can keep repeating it — see {@link flush}. */
 	private packet: Uint8Array | null = null;
+	/** Something a packet reports (an acknowledgement, a peer's) has moved since {@link packet} was built. */
+	private packetStale = false;
 	/** Peers that left mid-match; their slots stop being waited for — see {@link dropPeer}. */
 	private readonly gone = new Set<string>();
 
 	/**
-	 * Input by frame, then by slot. Sparse in both directions: a frame appears when its first
-	 * packet lands, and a slot appears when its owner's does.
+	 * Input by row, then by slot. **Row `f` is what turns state `f` into state `f + 1`** — the
+	 * lockstep loop reads it while the game is on frame `f`, and `RollbackDriver` hands it to its
+	 * engine as frame `f + 1`. Sparse in both directions: a row appears when its first packet
+	 * lands, and a slot appears when its owner's does.
 	 */
 	private readonly frames = new Map<number, (Input | undefined)[]>();
 	/** The slots this machine fills, i.e. the indices of its own seats. */
@@ -291,8 +322,7 @@ export class MatchSession<Config extends MatchConfigShape = MatchConfigShape, In
 		this.peerIds = [...opts.peerIds];
 		this.owners = [...opts.owners];
 		this.peerIndex = Math.max(0, this.peerIds.indexOf(this.link.selfId));
-		this.watermarks = this.peerIds.map(() => -1);
-		this.ackMatrix = this.peerIds.map(() => this.peerIds.map(() => -1));
+		this.slotsByPeer = this.peerIds.map((id) => this.owners.flatMap((owner, seat) => (owner === id ? [seat] : [])));
 		this.localConfig = opts.config;
 		// **The seed is the first thing that has to be true.** A simulation that falls back to a
 		// random seed for a config without one is right for a local match and a silent desync here —
@@ -361,6 +391,7 @@ export class MatchSession<Config extends MatchConfigShape = MatchConfigShape, In
 			hashState: (state) => this.game.hashState(state),
 			modelHash: () => opts.game.modelHash?.() ?? '',
 			term: () => this.termValue,
+			timeline: () => this.timeline,
 			clock: opts.clock,
 		});
 		this.checkpoints.configure({
@@ -369,16 +400,24 @@ export class MatchSession<Config extends MatchConfigShape = MatchConfigShape, In
 				return snapshot?.frame === frame ? snapshot.state : undefined;
 			},
 			onRecover: (checkpoint) => this.applyCheckpoint(checkpoint),
+			onInvalid: (reason) => this.checkpointRejected(reason),
 		});
 		this.localSlots = this.owners.flatMap((o, i) => (o === this.link.selfId ? [i] : []));
 		this.offMessage = this.link.onMessage((from, ch, data) => this.receive(from, ch, data));
-		// The first `inputDelay` frames have no sample behind them — nobody's controller was read
+		// The first `inputDelay` rows have no sample behind them — nobody's controller was read
 		// that long ago. Everyone agrees they are idle, so nobody has to send them.
-		for (let f = 0; f < this.inputDelay; f++)
+		const agreed = this.inputDelay - 1;
+		for (let f = 0; f <= agreed; f++)
 			this.frames.set(
 				f,
 				this.owners.map(() => this.game.idleInput)
 			);
+		this.sentTo = agreed;
+		this.sentFrom = agreed + 1;
+		this.wiredTo = agreed;
+		this.watermarks = this.peerIds.map(() => agreed);
+		this.heads = this.peerIds.map(() => agreed);
+		this.ackMatrix = this.peerIds.map(() => this.peerIds.map(() => agreed));
 		this.observer.attached?.(this);
 	}
 
@@ -592,12 +631,8 @@ export class MatchSession<Config extends MatchConfigShape = MatchConfigShape, In
 		if (!this.isHost || !this._pause) return;
 		const snap = this.syncFrame(this._pause.frame);
 		if (!snap) return; // no state yet — the screen has not handed one over
-		const checkpoint = this.checkpoints.prepare('pause', {
-			frame: snap.frame,
-			state: snap.state,
-			watermarks: this.watermarks,
-			tuning: { delayFrames: this.inputDelay, rollbackFrames: this.rollbackFrames },
-		});
+		const timeline = this.timeline + 1;
+		const checkpoint = this.checkpoints.prepare('pause', this.checkpointAt(snap.frame, snap.state, timeline));
 		if (!checkpoint) return;
 		// Land on it *before* publishing it, for the same reason `requestPause` does: an ack can
 		// come back inside `sendControl`, and an ack for a frame this machine has not recorded as
@@ -607,7 +642,7 @@ export class MatchSession<Config extends MatchConfigShape = MatchConfigShape, In
 		// newest *confirmed* frame, which under rollback is several frames behind what this machine
 		// is rendering. A host that published a frame and then carried on from a later one would be
 		// the one machine in the match not standing where it just told everybody to stand.
-		this.applySync(snap.frame, by, this.inputDelay, snap.state);
+		this.applySync(snap.frame, by, this.inputDelay, snap.state, timeline);
 		this.sendControl('all', { t: 'y', f: snap.frame, by, cp: [...checkpoint] });
 		this.confirmSync(this.link.selfId);
 		// A sync that never completes is a pause nobody may ever leave, and the message that carries
@@ -650,11 +685,11 @@ export class MatchSession<Config extends MatchConfigShape = MatchConfigShape, In
 	 * {@link INPUT_DELAY} frames as idle for everybody, exactly as the start of the match does.
 	 * Three frames of ignored input at the moment a pause lifts is not something a hand can time.
 	 */
-	private applySync(frame: number, by: string, delay: number, state: unknown): void {
+	private applySync(frame: number, by: string, delay: number, state: unknown, timeline: number): void {
 		if (!this._pause) this.enterPause(by, frame);
 		if (!this._pause) return;
 		this._pause = { ...this._pause, by, syncedAt: frame };
-		this.refound(frame, delay);
+		this.refound(frame, delay, timeline);
 		// The state and its input timeline are one atomic hard jump. In particular, a rollback
 		// driver rebuilt by `onSync` must see the freshly re-founded idle rows, not the history it
 		// is about to replace.
@@ -671,7 +706,8 @@ export class MatchSession<Config extends MatchConfigShape = MatchConfigShape, In
 	 * machines that filled a different number of them would leave one of them waiting for input the
 	 * other had already decided did not need sending.
 	 */
-	private refound(frame: number, delay: number): void {
+	private refound(frame: number, delay: number, timeline: number): void {
+		this.timeline = timeline;
 		this.frames.clear();
 		this.lastSeen.clear();
 		// Every recorded hash describes a timeline this jump has just replaced. Comparing across the
@@ -679,13 +715,24 @@ export class MatchSession<Config extends MatchConfigShape = MatchConfigShape, In
 		this.frameHashes.clear();
 		this.digestHead = -1;
 		this.diverged.clear();
-		for (let f = frame; f < frame + delay; f++)
+		const agreed = frame + delay - 1;
+		for (let f = frame; f <= agreed; f++)
 			this.frames.set(
 				f,
 				this.owners.map(() => this.game.idleInput)
 			);
-		this.sentTo = frame + delay - 1;
+		this.floor = frame;
+		this.sentTo = agreed;
+		this.sentFrom = agreed + 1;
+		this.wiredTo = agreed;
+		this.sent.clear();
 		this.packet = null;
+		// Every machine re-founds on the same rows, so every machine holds, and has been heard to
+		// hold, exactly those.
+		this.watermarks.fill(agreed);
+		this.heads.fill(agreed);
+		for (const row of this.ackMatrix) row.fill(agreed);
+		this.relayedHead.clear();
 	}
 
 	/** Host only, step 4: one machine is holding the published frame. */
@@ -853,9 +900,7 @@ export class MatchSession<Config extends MatchConfigShape = MatchConfigShape, In
 		if (!snapshot) return true;
 		// The successor also adopts the confirmed state it publishes; otherwise guests would
 		// re-found while the new host continued on its former speculative timeline.
-		this.refound(snapshot.frame, this.inputDelay);
-		this.onSyncCb?.(snapshot.frame, snapshot.state);
-		this.publishCheckpoint('migration', snapshot.frame, snapshot.state);
+		this.jump('migration', snapshot.frame, snapshot.state, () => this.onSyncCb?.(snapshot.frame, snapshot.state));
 		// An inherited authority also inherits whatever exchange was in flight when it took over. A
 		// pause whose sync was the *old* host's job is otherwise a pause with no author left: every
 		// machine has stopped, nobody has acked, and `ready` — the one thing that unlocks Resume —
@@ -927,22 +972,53 @@ export class MatchSession<Config extends MatchConfigShape = MatchConfigShape, In
 	 */
 	publishLoad(frame: number, state: unknown): void {
 		if (!this.isHost) return;
-		// Locally first, then the wire, as everywhere else here: a link that delivers inside the
-		// send call would otherwise get an answer about a frame this machine had not adopted yet.
-		this.refound(frame, this.inputDelay);
-		this.publishCheckpoint('load', frame, state);
+		this.jump('load', frame, state);
 	}
 
-	/** Pause/load/migration and periodic recovery all share this validated checkpoint shape. */
-	publishCheckpoint(reason: CheckpointReason, frame: number, state: unknown): void {
+	/** Host only: publish a confirmed frame for every machine to compare its own against. */
+	publishCheckpoint(reason: 'periodic', frame: number, state: unknown): void {
 		if (!this.isHost) return;
 		this.lastCheckpointFrame = Math.max(this.lastCheckpointFrame, frame);
-		this.checkpoints.publish(reason, {
+		this.checkpoints.publish(reason, this.checkpointAt(frame, state, this.timeline));
+	}
+
+	private checkpointAt(frame: number, state: unknown, timeline: number) {
+		return {
 			frame,
 			state,
+			timeline,
 			watermarks: this.watermarks,
 			tuning: { delayFrames: this.inputDelay, rollbackFrames: this.rollbackFrames },
-		});
+		};
+	}
+
+	/**
+	 * Host only: put every machine, this one included, on `state` at `frame` — a new input timeline.
+	 *
+	 * In this order, and each step for a reason. **Built first**: a state that cannot be published
+	 * must leave this machine where everybody else still is, not alone on a timeline nobody will
+	 * follow it to. **Landed on before it is sent**: a link that delivers inside the send call would
+	 * otherwise be answered about a frame this machine had not adopted yet.
+	 */
+	private jump(
+		reason: Exclude<CheckpointReason, 'periodic'>,
+		frame: number,
+		state: unknown,
+		land?: () => void
+	): boolean {
+		const timeline = this.timeline + 1;
+		const checkpoint = this.checkpoints.prepare(reason, this.checkpointAt(frame, state, timeline));
+		if (!checkpoint) return false;
+		this.lastCheckpointFrame = Math.max(this.lastCheckpointFrame, frame);
+		this.refound(frame, this.inputDelay, timeline);
+		land?.();
+		this.link.send('all', CH_BULK, checkpoint, true);
+		return true;
+	}
+
+	private checkpointRejected(reason: string): void {
+		if (this.observer.checkpointRejected) this.observer.checkpointRejected(reason);
+		else console.warn(`[netplay] checkpoint rejected: ${reason}`);
 	}
 
 	configureRecovery(options: {
@@ -966,16 +1042,18 @@ export class MatchSession<Config extends MatchConfigShape = MatchConfigShape, In
 			// back than the input packets still repeat, neither machine can satisfy the other again:
 			// both sit stalled for the rest of the match. Answering with a match-wide resync instead
 			// costs the same one hard jump and cannot strand anybody.
-			onRequest: () => this.forceResync('peer asked to be repaired'),
+			// Answered even when the resync is refused by its cooldown: one has just gone out, and
+			// the private reply the library would fall back to is the jump that strands the asker.
+			onRequest: () => {
+				this.forceResync('peer asked to be repaired');
+				return true;
+			},
 			// Two different facts, and only the first is a bug in the *simulation*: a confirmed frame
 			// that disagreed, and a checkpoint this machine would not even accept (a stale roster
 			// term, a build mismatch, a corrupted packet). Both are silent by design otherwise, and
 			// both have taken a long time to diagnose for exactly that reason.
 			onMismatch: (frame, mine, theirs) => this.observer.checkpointMismatch?.(frame, mine, theirs),
-			onInvalid: (reason) => {
-				if (this.observer.checkpointRejected) this.observer.checkpointRejected(reason);
-				else console.warn(`[netplay] checkpoint rejected: ${reason}`);
-			},
+			onInvalid: (reason) => this.checkpointRejected(reason),
 			onRecover: (checkpoint, reason) => {
 				// Where this machine actually was, read before the restore moves it: the distance back
 				// to the checkpoint is the size of the pause the player is about to see.
@@ -983,14 +1061,16 @@ export class MatchSession<Config extends MatchConfigShape = MatchConfigShape, In
 				// A recovery *the game can replay* deliberately keeps the buffered input timeline: it
 				// restores the confirmed checkpoint and re-simulates those rows to its former tip.
 				// Pause/load/migration are hard timeline changes, so they always re-found it.
-				if (reason !== 'recovery') this.refound(checkpoint.frame, checkpoint.tuning.delayFrames);
+				if (reason !== 'recovery')
+					this.refound(checkpoint.frame, checkpoint.tuning.delayFrames, checkpoint.timeline);
 				const replayed = options.recover(checkpoint, reason) === true;
 				// …and so is a recovery the game could *not* replay (no rollback engine armed, or the
 				// checkpoint has aged out of the one that is). It restored a frame this machine had
 				// already passed, and `forget` has long since dropped that frame's input row — without
 				// re-founding, `have()` can never be satisfied again and the match stalls for good,
 				// with every peer waiting on a machine that is waiting on them.
-				if (reason === 'recovery' && !replayed) this.refound(checkpoint.frame, checkpoint.tuning.delayFrames);
+				if (reason === 'recovery' && !replayed)
+					this.refound(checkpoint.frame, checkpoint.tuning.delayFrames, checkpoint.timeline);
 				// A recovery is a repair and therefore a fault report; the other reasons are somebody
 				// having asked for a hard jump, which is only worth a line because it looks identical.
 				if (reason === 'recovery')
@@ -1001,7 +1081,7 @@ export class MatchSession<Config extends MatchConfigShape = MatchConfigShape, In
 	}
 
 	private applyCheckpoint(checkpoint: ConfirmedCheckpoint<unknown>): void {
-		this.refound(checkpoint.frame, checkpoint.tuning.delayFrames);
+		this.refound(checkpoint.frame, checkpoint.tuning.delayFrames, checkpoint.timeline);
 		this.onSyncCb?.(checkpoint.frame, checkpoint.state);
 	}
 
@@ -1083,17 +1163,17 @@ export class MatchSession<Config extends MatchConfigShape = MatchConfigShape, In
 	 * frame and carried on from a later one would be the one machine in the match not standing where
 	 * it just told everybody to stand, and the guests would immediately be waiting on it again.
 	 */
-	forceResync(why: string): boolean {
+	forceResync(why: string, urgent = false): boolean {
 		if (!this.isHost || this.barrier.stage !== 'running') return false;
 		const snap = this.snapshotFn?.();
 		if (!snap) return false;
 		const now = this.clock.wallNow();
-		if (now - this.lastResyncAt < RESYNC_COOLDOWN_MS) return false;
+		// The cooldown is for repairs that might not have worked. A roster change is a fact, and the
+		// jump that follows it is owed however recently another one went out.
+		if (!urgent && now - this.lastResyncAt < RESYNC_COOLDOWN_MS) return false;
 		this.lastResyncAt = now;
+		if (!this.jump('resync', snap.frame, snap.state, () => this.onSyncCb?.(snap.frame, snap.state))) return false;
 		this.observer.resynced?.(why, snap.frame);
-		this.refound(snap.frame, this.inputDelay);
-		this.onSyncCb?.(snap.frame, snap.state);
-		this.publishCheckpoint('resync', snap.frame, snap.state);
 		this.noteProgress();
 		return true;
 	}
@@ -1115,7 +1195,10 @@ export class MatchSession<Config extends MatchConfigShape = MatchConfigShape, In
 			`  delay ${this.inputDelay}, rollback ${this.rollbackFrames}, my head ${this.sentTo}, live frame ${this.liveFrame}` +
 				`, advantage ${this.frameAdvantage.toFixed(1)}`
 		);
-		lines.push(`  heads: ${this.watermarks.map((head, i) => `${name(i)}=${head}`).join(' ')}`);
+		lines.push(
+			`  timeline ${this.timeline} · heads: ${this.heads.map((head, i) => `${name(i)}=${head}`).join(' ')}`
+		);
+		lines.push(`  held unbroken to: ${this.watermarks.map((mark, i) => `${name(i)}=${mark}`).join(' ')}`);
 		// Their view of everyone, not just of us: a peer whose row is stale about a *third* machine
 		// is a different fault from one that has stopped hearing this one.
 		for (let peer = 0; peer < this.peerIds.length; peer++) {
@@ -1177,15 +1260,21 @@ export class MatchSession<Config extends MatchConfigShape = MatchConfigShape, In
 		// Also what makes a *shortened* delay safe: those frames were sampled for already, and a
 		// second sample of the same frame would overwrite a packet that is on its way out.
 		if (at <= this.sentTo) return;
+		const from = this.sentTo + 1;
 		this.sentTo = at;
 		// An active machine normally owns at least one human seat. If a roster contains a
 		// CPU-only machine, it still participates in control barriers but has no input packet.
 		if (this.localSlots.length === 0) return;
-		this.put(
-			at,
-			this.localSlots,
-			this.localSlots.map((i) => inputs[i] ?? this.game.idleInput)
-		);
+		// A *lengthened* delay moves the schedule out and leaves rows behind it that no sample was
+		// ever taken for. This sample fills them: a row nobody owns is a row no machine can complete,
+		// and every machine — this one included — would wait on it until the stuck watchdog fired.
+		const sample = this.localSlots.map((i) => inputs[i] ?? this.game.idleInput);
+		for (let row = from; row <= at; row++) {
+			this.put(row, this.localSlots, sample);
+			this.sent.set(row, sample);
+		}
+		this.watermarks[this.peerIndex] = at;
+		this.heads[this.peerIndex] = at;
 		this.packet = this.encode(at);
 	}
 
@@ -1201,7 +1290,12 @@ export class MatchSession<Config extends MatchConfigShape = MatchConfigShape, In
 	 */
 	flush(): void {
 		if (this.barrier.stage !== 'running' || this._pause || !this.packet || this.localSlots.length === 0) return;
+		// Encoded again rather than repeated byte for byte: a stalled machine samples nothing new, but
+		// what it has *received* since still moves, and the acknowledgement on this packet is how the
+		// machine it is waiting on learns what to send again.
+		if (this.packetStale) this.packet = this.encode(this.sentTo);
 		this.link.send('all', CH_INPUT, this.packet, false);
+		this.wiredTo = this.sentTo;
 	}
 
 	/**
@@ -1297,7 +1391,7 @@ export class MatchSession<Config extends MatchConfigShape = MatchConfigShape, In
 		const row = this.frames.get(frame);
 		const missing = this.owners.flatMap((owner, slot) => {
 			if (owner === null || this.gone.has(owner) || row?.[slot] !== undefined) return [];
-			const head = this.watermarks[this.peerIds.indexOf(owner)] ?? -1;
+			const head = this.heads[this.peerIds.indexOf(owner)] ?? -1;
 			return [`seat ${slot} (${owner}, sent to ${head}, ${frame - head} behind)`];
 		});
 		return missing.length ? missing.join('; ') : 'nothing — the accumulator, not the wire';
@@ -1331,15 +1425,13 @@ export class MatchSession<Config extends MatchConfigShape = MatchConfigShape, In
 	 * the difference of the two estimates is the real skew and the transit cancels — see the
 	 * regulation section above for why this needs no field of its own on the wire.
 	 */
-	private measureSkew(peer: number, theirWatermarks: readonly number[]): void {
-		const mineHere = this.watermarks[this.peerIndex]!;
-		const theirsHere = this.watermarks[peer]!;
+	private measureSkew(peer: number, theirHead: number, theirWatermarks: readonly number[]): void {
+		const mineHere = this.sentTo;
+		const theirsHere = this.heads[peer]!;
 		const mineThere = theirWatermarks[this.peerIndex];
-		const theirsThere = theirWatermarks[peer];
-		// Before either machine has sent anything there is no lead to measure, only two −1s.
-		if (mineHere < 0 || theirsHere < 0 || mineThere === undefined || theirsThere === undefined) return;
-		if (mineThere < 0 || theirsThere < 0) return;
-		const sample = (mineHere - theirsHere - (theirsThere - mineThere)) / 2;
+		// Before either machine has sent anything there is no lead to measure.
+		if (mineThere === undefined || mineHere < this.sentFrom || theirHead < this.sentFrom) return;
+		const sample = (mineHere - theirsHere - (theirHead - mineThere)) / 2;
 		const previous = this.skew[peer] ?? sample;
 		this.skew[peer] = previous + SKEW_SMOOTHING * (sample - previous);
 	}
@@ -1375,13 +1467,18 @@ export class MatchSession<Config extends MatchConfigShape = MatchConfigShape, In
 		if (this.frameAdvantage < HOLD_THRESHOLD || this.sinceHold < HOLD_INTERVAL) return false;
 		this.sinceHold = 0;
 		this.heldFrames++;
+		// This machine has just given back exactly one frame to everybody. Said to the estimate at
+		// once: left to the smoothing it would still read as a lead a third of a second later, and be
+		// corrected a second time.
+		for (let peer = 0; peer < this.skew.length; peer++) if (this.skew[peer] !== undefined) this.skew[peer]! -= 1;
 		this.observer.frameHeld?.(this.heldFrames);
 		return true;
 	}
 
 	/** Frames behind us are never looked at again — lockstep has no rollback buffer to keep. */
 	forget(before: number): void {
-		for (const f of this.frames.keys()) if (f < before) this.frames.delete(f);
+		for (let f = this.floor; f < before; f++) this.frames.delete(f);
+		if (before > this.floor) this.floor = before;
 	}
 
 	/**
@@ -1412,6 +1509,14 @@ export class MatchSession<Config extends MatchConfigShape = MatchConfigShape, In
 		// The pauser leaving would otherwise leave everyone stopped with nobody allowed to start
 		// them again; the host inherits the right to resume.
 		if (this._pause?.by === id && this.isHost) this._pause = { ...this._pause, self: true };
+		if (!this.isHost || id === this.link.selfId) return;
+		// **One ruling, one frame.** Every machine holds a different amount of the departed peer's
+		// input — whatever happened to reach it — and each learns of the departure at a moment of its
+		// own, so "stop waiting and hold the last input" freezes that seat on a different frame on
+		// every machine. The host therefore says it for everyone, and then puts the match on one
+		// confirmed frame: after the jump the seat is idle everywhere, from the same frame.
+		this.pulse.announceGone(id);
+		if (this.barrier.stage === 'running' && !this._pause) this.forceResync(`${id} is gone`, true);
 	}
 
 	/**
@@ -1527,34 +1632,59 @@ export class MatchSession<Config extends MatchConfigShape = MatchConfigShape, In
 	 */
 	private encode(head: number): Uint8Array {
 		const slots = this.localSlots;
-		const n = Math.min(this.redundancyFor(slots.length), head + 1);
+		// Every row the slowest receiver has not acknowledged rides again, within the byte cap — and
+		// never a row this machine did not sample: the rows before `sentFrom` are idle by agreement,
+		// and a row it has let go of must not be invented as idle for somebody still waiting on it.
+		// On a transport that drops nothing, "not acknowledged" is simply "not sent yet".
+		const acked = this.link.unreliableOk ? this.ackedThrough() : this.wiredTo;
+		const wanted = Math.max(this.sentFrom, head - this.redundancyFor(slots.length, head - acked) + 1);
 		const frames: Input[][] = [];
-		for (let f = head - n + 1; f <= head; f++) {
-			const row = this.frames.get(f);
-			frames.push(slots.map((slot) => row?.[slot] ?? this.game.idleInput));
-		}
+		let first = head + 1;
+		for (let f = head; f >= wanted && this.sent.has(f); f--) frames.unshift(this.sent.get((first = f))!);
 		const payload = encodeInputPacket({ headFrame: head, slots, frames, codec: this.game.inputCodec });
-		this.watermarks[this.peerIndex] = Math.max(this.watermarks[this.peerIndex]!, head);
+		// Acknowledged rows are kept a while longer: a raised delay or budget widens the window back.
+		for (const f of this.sent.keys()) {
+			if (f >= Math.min(first, acked + 1) - SENT_SLACK_FRAMES) break;
+			this.sent.delete(f);
+		}
 		this.ackMatrix[this.peerIndex] = [...this.watermarks];
+		this.packetStale = false;
 		const out = encodeInputRelay({
 			originPeer: this.peerIndex,
+			timeline: this.timeline & 0xff,
 			watermarks: this.watermarks,
 			digest: this.historyDigest(),
 			payload,
 		});
 		if (this.observer.packetSent)
 			this.observer.packetSent(
-				packetInfo('me', head, n, slots, frames.at(-1) ?? [], out.length, (ip) =>
+				packetInfo('me', head, frames.length, slots, frames.at(-1) ?? [], out.length, (ip) =>
 					describeMatchInput(this.game, ip)
 				)
 			);
 		return out;
 	}
 
+	/**
+	 * The newest of this machine's rows that every peer still in the match holds unbroken.
+	 *
+	 * Only machines with a seat are asked: an acknowledgement rides on an input packet, and a
+	 * machine with no seat sends none.
+	 */
+	private ackedThrough(): number {
+		let acked = this.sentTo;
+		for (let peer = 0; peer < this.peerIds.length; peer++) {
+			if (peer === this.peerIndex || this.gone.has(this.peerIds[peer]!) || this.slotsByPeer[peer]!.length === 0)
+				continue;
+			acked = Math.min(acked, this.ackMatrix[peer]![this.peerIndex]!);
+		}
+		return acked;
+	}
+
 	/** The resend horizon follows the active delay/prediction budget, while the wire cap remains
 	 * absolute. A fixed eight-frame packet becomes insufficient as soon as the host raises either
 	 * slider; the byte calculation also keeps future 8-seat games below Steam's 1200-byte limit. */
-	private redundancyFor(slotCount: number): number {
+	private redundancyFor(slotCount: number, backlogFrames: number): number {
 		return inputRedundancy({
 			unreliable: this.link.unreliableOk,
 			slotCount,
@@ -1565,6 +1695,7 @@ export class MatchSession<Config extends MatchConfigShape = MatchConfigShape, In
 			rollbackFrames: this.rollbackFrames,
 			reliableFrames: REDUNDANCY_TCP,
 			minimumUnreliableFrames: REDUNDANCY_UDP,
+			backlogFrames: Math.max(0, backlogFrames),
 		});
 	}
 
@@ -1574,8 +1705,17 @@ export class MatchSession<Config extends MatchConfigShape = MatchConfigShape, In
 			maxBytes: this.link.maxUnreliableBytes,
 		});
 		if (!relay) return;
+		// From before a hard jump: it describes rows this machine has re-founded since.
+		if (relay.timeline !== (this.timeline & 0xff)) return;
 		const originId = this.peerIds[relay.originPeer];
 		if (!originId || this.gone.has(originId)) return;
+		// Its own packet, come back round the mesh.
+		if (relay.originPeer === this.peerIndex) return;
+		// A packet speaks for the machine that sent it — or, on a mesh, arrives from the one peer
+		// designated to carry that origin's packets on. From anybody else it is one machine putting
+		// input in another's mouth, which the origin byte alone would let any peer do.
+		const carrier = this.peerIds[(relay.originPeer + 1) % this.peerIds.length];
+		if (from !== originId && !(this.link.topology === 'mesh' && from === carrier)) return;
 		// Before the inputs, and whether or not they turn out to be usable: the digest is about the
 		// sender's own past, so a packet whose input rows are all redundant repeats still carries a
 		// fresh answer to "are we still running the same match".
@@ -1586,9 +1726,17 @@ export class MatchSession<Config extends MatchConfigShape = MatchConfigShape, In
 			maxBytes: this.link.maxUnreliableBytes - inputRelayHeaderBytes(this.peerIds.length),
 		});
 		if (!packet) return;
-		this.watermarks[relay.originPeer] = Math.max(this.watermarks[relay.originPeer]!, packet.headFrame);
-		this.ackMatrix[relay.originPeer] = relay.watermarks;
-		this.measureSkew(relay.originPeer, relay.watermarks);
+		this.heads[relay.originPeer] = Math.max(this.heads[relay.originPeer]!, packet.headFrame);
+		// An acknowledgement only ever grows on one timeline, so a datagram that was overtaken on
+		// the way must not take one back.
+		const acks = this.ackMatrix[relay.originPeer]!;
+		for (let peer = 0; peer < acks.length; peer++) {
+			const ack = relay.watermarks[peer]!;
+			if (ack <= acks[peer]!) continue;
+			acks[peer] = ack;
+			if (peer === this.peerIndex) this.packetStale = true;
+		}
+		this.measureSkew(relay.originPeer, packet.headFrame, relay.watermarks);
 		// A peer may only fill the slots it owns. Not paranoia about cheating — this is what
 		// stops one machine's stale roster from writing over another seat's input and desyncing
 		// everyone quietly instead of loudly. Keep -1 markers so a valid sibling slot in the same
@@ -1596,6 +1744,7 @@ export class MatchSession<Config extends MatchConfigShape = MatchConfigShape, In
 		const slots = packet.slots.map((slot) => (this.owners[slot] === originId ? slot : -1));
 		const firstFrame = packet.headFrame - packet.frames.length + 1;
 		for (let i = 0; i < packet.frames.length; i++) this.put(firstFrame + i, slots, packet.frames[i]!);
+		this.advanceWatermark(relay.originPeer);
 		if (this.observer.packetReceived)
 			this.observer.packetReceived(
 				packetInfo(
@@ -1610,11 +1759,10 @@ export class MatchSession<Config extends MatchConfigShape = MatchConfigShape, In
 			);
 		// Exactly one designated carrier adds a second mesh path. Forwarding on a relay would add
 		// two server hops, and forwarding forwarded packets would form a broadcast loop.
-		const carrier = (relay.originPeer + 1) % this.peerIds.length;
 		if (
 			this.link.topology === 'mesh' &&
 			from === originId &&
-			this.peerIndex === carrier &&
+			this.link.selfId === carrier &&
 			this.relayedHead.get(relay.originPeer) !== packet.headFrame
 		) {
 			this.relayedHead.set(relay.originPeer, packet.headFrame);
@@ -1625,6 +1773,7 @@ export class MatchSession<Config extends MatchConfigShape = MatchConfigShape, In
 	/** First write wins: a redundant copy of a frame already held says the same thing, and a
 	 *  packet that overtook its predecessor must not be undone by it arriving late. */
 	private put(frame: number, slots: readonly number[], ips: readonly Input[]): void {
+		if (frame < this.floor) return; // simulated and forgotten: nothing will ever read it
 		let row = this.frames.get(frame);
 		if (!row) this.frames.set(frame, (row = this.owners.map(() => undefined)));
 		for (let i = 0; i < slots.length; i++) {
@@ -1633,6 +1782,21 @@ export class MatchSession<Config extends MatchConfigShape = MatchConfigShape, In
 			row[s] = ips[i]!;
 			this.lastSeen.set(s, ips[i]!);
 		}
+	}
+
+	/** Move a peer's acknowledgement up over every row now held unbroken for all of its seats. */
+	private advanceWatermark(peer: number): void {
+		const slots = this.slotsByPeer[peer]!;
+		if (slots.length === 0) return;
+		let mark = Math.max(this.watermarks[peer]!, this.floor - 1);
+		for (;;) {
+			const row = this.frames.get(mark + 1);
+			if (!row || !slots.every((slot) => row[slot] !== undefined)) break;
+			mark++;
+		}
+		if (mark === this.watermarks[peer]) return;
+		this.watermarks[peer] = mark;
+		this.packetStale = true;
 	}
 }
 

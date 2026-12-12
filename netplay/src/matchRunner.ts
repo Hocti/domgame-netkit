@@ -161,6 +161,8 @@ export class MatchRunner<
 	 * state each frame.
 	 */
 	private readonly confirmedStates = new Map<number, State>();
+	/** The newest confirmed frame handed to {@link MatchRunnerHooks.present}, or −1 before the first. */
+	private presentedTo = -1;
 
 	constructor(hooks: MatchRunnerHooks<State, Input>) {
 		this.hooks = hooks;
@@ -284,6 +286,8 @@ export class MatchRunner<
 					session.seatCount,
 					this.hooks.isCpuSeat ? (seat) => this.hooks.isCpuSeat!(seat) : (seat) => session.isCpuSeat(seat)
 				);
+				// The frame the driver starts from already ran, and was presented, on the lockstep path.
+				this.presentedTo = Math.max(this.presentedTo, game.fullState!.tick);
 			}
 			this.rollbackDriver?.syncBudget();
 		}
@@ -317,13 +321,19 @@ export class MatchRunner<
 			if (this.rollbackDriver) {
 				// The predicting path: the driver samples, sends (still through the session) and
 				// simulates in one call.
+				const resimulated = this.rollbackDriver.stats.resimulatedFrames;
 				const result = this.rollbackDriver.advance(local);
+				const corrected = this.rollbackDriver.stats.resimulatedFrames - resimulated;
+				if (corrected > 0) this.observer.rolledBack?.(corrected);
 				this.observer.waiting?.(result === 'stall');
 				if (result === 'stall') {
-					// The frame it wanted to run, not the one it is on: a rollback stall is the *next*
-					// frame running further ahead of the slowest seat than the budget allows.
-					const at = game.fullState!.tick + 1;
-					this.noteStall(at);
+					// Input that arrived during the stall may have confirmed frames without ending it —
+					// presented before the stall is reported, because a stall that has gone on too long
+					// answers with a hard jump that replaces this timeline.
+					if (this.commitPresentation(game.fullState!)) return 'finished';
+					// A rollback stall is the tip running further ahead of the slowest seat than the
+					// budget allows, so the row being waited for is the first unconfirmed one.
+					this.noteStall(this.rollbackDriver.confirmedFrame);
 					break;
 				}
 				state = result;
@@ -375,10 +385,23 @@ export class MatchRunner<
 	/**
 	 * Present only once a frame is non-speculative. The game still draws the newest state, so
 	 * movement stays responsive; only what a rollback cannot undo waits for the confirmed frontier.
+	 *
+	 * **Every confirmed frame, in order, exactly once.** One late packet can confirm several frames
+	 * in a single step, and a frame's one-shot facts (a score, the match ending) live on that frame
+	 * alone — handing over only the newest would silently skip them.
 	 */
 	private commitPresentation(state: State): boolean {
-		const confirmed = this.rollbackDriver?.confirmedState() ?? state;
-		if (!confirmed) return false;
+		const driver = this.rollbackDriver;
+		if (!driver) return this.presentConfirmed(state);
+		for (let frame = this.presentedTo + 1; frame <= driver.confirmedFrame; frame++) {
+			const confirmed = driver.stateAt(frame);
+			if (confirmed && this.presentConfirmed(confirmed)) return true;
+		}
+		return false;
+	}
+
+	private presentConfirmed(confirmed: State): boolean {
+		this.presentedTo = confirmed.tick;
 		// This frame will never be re-simulated, so its hash is a fact about the match rather than
 		// about this machine's current guess — exactly what may be compared against another machine.
 		this.session?.noteFrame(confirmed.tick, confirmed);
@@ -429,6 +452,7 @@ export class MatchRunner<
 		// history and predictions for the old timeline; carrying it across would make its next
 		// reconciliation restore the wrong world.
 		this.rollbackDriver = undefined;
+		this.presentedTo = state.tick;
 		this.acc = 0;
 		this.lastTime = 0;
 		this.hooks.onJump?.(state);

@@ -3,10 +3,16 @@ import { decodeInputRelay, encodeInputRelay, inputRelayHeaderBytes } from '../sr
 
 describe('input relay envelope', () => {
 	it('round-trips origin, ack watermarks and an opaque inner packet', () => {
-		const bytes = encodeInputRelay({ originPeer: 1, watermarks: [14, 9, -1], payload: new Uint8Array([3, 4, 5]) });
+		const bytes = encodeInputRelay({
+			originPeer: 1,
+			timeline: 7,
+			watermarks: [14, 9, -1],
+			payload: new Uint8Array([3, 4, 5]),
+		});
 		expect(bytes.length).toBe(inputRelayHeaderBytes(3) + 3);
 		expect(decodeInputRelay(bytes, { peerCount: 3, maxBytes: 1200 })).toEqual({
 			originPeer: 1,
+			timeline: 7,
 			watermarks: [14, 9, -1],
 			digest: undefined,
 			payload: new Uint8Array([3, 4, 5]),
@@ -20,6 +26,7 @@ describe('input relay envelope', () => {
 		const hashes = [0x0000, 0xffff, 0x1234, 0xabcd];
 		const bytes = encodeInputRelay({
 			originPeer: 0,
+			timeline: 0,
 			watermarks: [40, 38],
 			digest: { headFrame: 40, hashes },
 			payload: new Uint8Array([7, 7]),
@@ -27,6 +34,7 @@ describe('input relay envelope', () => {
 		expect(bytes.length).toBe(inputRelayHeaderBytes(2, hashes.length) + 2);
 		expect(decodeInputRelay(bytes, { peerCount: 2, maxBytes: 1200 })).toEqual({
 			originPeer: 0,
+			timeline: 0,
 			watermarks: [40, 38],
 			digest: { headFrame: 40, hashes },
 			payload: new Uint8Array([7, 7]),
@@ -34,7 +42,12 @@ describe('input relay envelope', () => {
 	});
 
 	it('rejects malformed/version-mismatched data atomically', () => {
-		const valid = encodeInputRelay({ originPeer: 0, watermarks: [2, -1], payload: new Uint8Array([7]) });
+		const valid = encodeInputRelay({
+			originPeer: 0,
+			timeline: 0,
+			watermarks: [2, -1],
+			payload: new Uint8Array([7]),
+		});
 		const wrongVersion = valid.slice();
 		wrongVersion[1] = 99;
 		const wrongPeers = valid.slice();
@@ -54,6 +67,7 @@ describe('input relay envelope', () => {
 	it('rejects a digest that would describe frames before the match began', () => {
 		const bytes = encodeInputRelay({
 			originPeer: 0,
+			timeline: 0,
 			watermarks: [1, 1],
 			digest: { headFrame: 1, hashes: [1, 2] },
 			payload: new Uint8Array([7]),

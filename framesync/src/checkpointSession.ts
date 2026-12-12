@@ -20,6 +20,12 @@ export type ConfirmedCheckpoint<State> = {
 	stateHash: number;
 	modelHash: string;
 	term: number;
+	/**
+	 * Which input timeline the checkpoint is on. A checkpoint that moves the match (every reason
+	 * but `'periodic'`) carries the number of the timeline it *starts*, and a receiver adopts it —
+	 * the author's number, never a count of its own, so a machine that missed a jump cannot drift.
+	 */
+	timeline: number;
 	watermarks: readonly number[];
 	tuning: Tuning;
 };
@@ -32,6 +38,8 @@ export type CheckpointSessionOptions<State> = {
 	hashState: (state: State) => number;
 	modelHash: () => string;
 	term: () => number;
+	/** The timeline this machine is on, so a periodic checkpoint about another one is not compared. */
+	timeline: () => number;
 	clock?: SessionClock;
 	requestCooldownMs?: number;
 };
@@ -54,6 +62,7 @@ type CheckpointWire = {
 	stateHash: number;
 	modelHash: string;
 	term: number;
+	timeline: number;
 	watermarks: number[];
 	delayFrames: number;
 	rollbackFrames: number;
@@ -76,6 +85,7 @@ export class CheckpointSession<State> {
 	private readonly hashState: (state: State) => number;
 	private readonly modelHash: () => string;
 	private readonly term: () => number;
+	private readonly timeline: () => number;
 	private readonly clock: SessionClock;
 	private readonly requestCooldownMs: number;
 	private latest: ConfirmedCheckpoint<State> | null = null;
@@ -98,6 +108,7 @@ export class CheckpointSession<State> {
 		this.hashState = options.hashState;
 		this.modelHash = options.modelHash;
 		this.term = options.term;
+		this.timeline = options.timeline;
 		this.clock = options.clock ?? systemSessionClock;
 		this.requestCooldownMs = options.requestCooldownMs ?? 2000;
 	}
@@ -144,7 +155,10 @@ export class CheckpointSession<State> {
 	}
 
 	/** Host publishes a confirmed snapshot. Pause/load/migration use this same entry point. */
-	publish(reason: CheckpointReason, checkpoint: Omit<ConfirmedCheckpoint<State>, 'stateHash' | 'modelHash' | 'term'>): void {
+	publish(
+		reason: CheckpointReason,
+		checkpoint: Omit<ConfirmedCheckpoint<State>, 'stateHash' | 'modelHash' | 'term'>
+	): void {
 		const data = this.prepare(reason, checkpoint);
 		if (data) this.send('all', data);
 	}
@@ -161,8 +175,19 @@ export class CheckpointSession<State> {
 			modelHash: this.modelHash(),
 			term: this.term(),
 		};
+		const data = encodeCheckpoint(reason, complete, this.codec);
+		// A state that changes on its way through the codec is one every guest would reject, for a
+		// hash it cannot reproduce — silently, on machines that cannot know why. Named here instead,
+		// on the machine that built it, and not sent.
+		const echoed = decodeCheckpoint(data, this.codec)?.checkpoint.state;
+		if (echoed === undefined || this.hashState(echoed) !== complete.stateHash) {
+			this.onInvalidCallback?.(
+				`the state at frame ${checkpoint.frame} does not survive its own wire encoding — it holds a value JSON cannot carry (Infinity, NaN, undefined, a Map); keep simulation state to finite numbers, strings, booleans, null, arrays and plain objects`
+			);
+			return undefined;
+		}
 		this.latest = complete;
-		return encodeCheckpoint(reason, complete, this.codec);
+		return data;
 	}
 
 	/** Decode one bulk-channel packet. */
@@ -188,9 +213,13 @@ export class CheckpointSession<State> {
 			return 'invalid';
 		}
 		if (decoded.reason === 'periodic') {
+			// About a timeline a jump has since replaced: the same frame number is a different frame.
+			if (decoded.checkpoint.timeline !== this.timeline()) return 'ignored';
 			this.pendingPeriodic = decoded.checkpoint;
 			return this.comparePeriodic() ?? 'deferred';
 		}
+		// Whatever compare was waiting described the timeline this checkpoint is about to replace.
+		this.pendingPeriodic = null;
 		this.onRecoverCallback?.(decoded.checkpoint, decoded.reason);
 		return 'recovered';
 	}
@@ -273,6 +302,7 @@ export function encodeCheckpoint<State>(
 		stateHash: checkpoint.stateHash,
 		modelHash: checkpoint.modelHash,
 		term: checkpoint.term,
+		timeline: checkpoint.timeline,
 		watermarks: [...checkpoint.watermarks],
 		delayFrames: checkpoint.tuning.delayFrames,
 		rollbackFrames: checkpoint.tuning.rollbackFrames,
@@ -291,6 +321,7 @@ export function decodeCheckpoint<State>(
 		!safeInteger(value.stateHash) ||
 		typeof value.modelHash !== 'string' ||
 		!uint(value.term) ||
+		!uint(value.timeline) ||
 		!Array.isArray(value.watermarks) ||
 		!value.watermarks.every((entry) => safeInteger(entry) && entry >= -1) ||
 		!uint(value.delayFrames) ||
@@ -307,6 +338,7 @@ export function decodeCheckpoint<State>(
 			stateHash: value.stateHash,
 			modelHash: value.modelHash,
 			term: value.term,
+			timeline: value.timeline,
 			watermarks: value.watermarks,
 			tuning: { delayFrames: value.delayFrames, rollbackFrames: value.rollbackFrames },
 		},

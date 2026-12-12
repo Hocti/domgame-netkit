@@ -316,11 +316,97 @@ describe('the input exchange', () => {
 		host.declareReady();
 		guest.declareReady();
 		host.setTuning({ inputDelay: 30, rollbackFrames: 30 });
-		host.sendLocalInput(100, [ip(2), ip(0)]);
-		host.flush();
+		// Both machines run, so every row is acknowledged as it goes and only the tuning sizes the packet.
+		for (let frame = 0; frame <= 140; frame++) {
+			for (const session of [host, guest]) {
+				session.sendLocalInput(frame, [ip(2), ip(0)]);
+				session.flush();
+			}
+		}
 		const packet = sent as MatchPacketInfo | null;
 		expect(packet?.frames).toBe(62); // delay + rollback + two-frame safety margin
 		expect(packet?.bytes).toBeLessThanOrEqual(1200);
+	});
+
+	it('repeats every row a peer has not acknowledged, and stops once it has', () => {
+		const { links } = pair();
+		let sent: MatchPacketInfo | null = null;
+		const base = { game: stickGame, hostId: 'A', peerIds: ['A', 'B'], owners: seatOwners(['A', 'B'], 0) };
+		const host = new MatchSession({
+			...base,
+			link: links.A!,
+			isHost: true,
+			config: cfg('seed', 2),
+			observer: { packetSent: (packet) => (sent = packet) },
+		});
+		const guest = new MatchSession({ ...base, link: links.B!, isHost: false, config: cfg('seed', 2) });
+		host.declareReady();
+		guest.declareReady();
+		// Forty frames sampled and none of them delivered: a burst five times the fixed window.
+		for (let frame = 0; frame < 40; frame++) host.sendLocalInput(frame, [ip(frame % 4), ip(0)]);
+		expect((sent as MatchPacketInfo | null)?.frames).toBe(40);
+		host.flush();
+		// One packet repaired all of it — nothing was lost for good, and nothing had to be asked for.
+		for (let frame = 0; frame < 40; frame++)
+			expect(guest.partialRowFor(frame + INPUT_DELAY)?.[0]).toEqual(ip(frame % 4));
+
+		// The guest's next packet says so, and the host stops carrying the backlog.
+		guest.sendLocalInput(0, [ip(0), ip(1)]);
+		guest.flush();
+		host.sendLocalInput(40, [ip(0), ip(0)]);
+		expect((sent as MatchPacketInfo | null)?.frames).toBe(8);
+	});
+
+	it('never sends a row it did not sample — the agreed idle rows stay off the wire', () => {
+		const { links } = pair();
+		let sent: MatchPacketInfo | null = null;
+		const base = { game: stickGame, hostId: 'A', peerIds: ['A', 'B'], owners: seatOwners(['A', 'B'], 0) };
+		const host = new MatchSession({
+			...base,
+			link: links.A!,
+			isHost: true,
+			config: cfg('seed', 2),
+			observer: { packetSent: (packet) => (sent = packet) },
+		});
+		const guest = new MatchSession({ ...base, link: links.B!, isHost: false, config: cfg('seed', 2) });
+		host.declareReady();
+		guest.declareReady();
+		host.sendLocalInput(0, [ip(1), ip(0)]);
+		expect((sent as MatchPacketInfo | null)?.frames).toBe(1);
+		host.sendLocalInput(1, [ip(1), ip(0)]);
+		expect((sent as MatchPacketInfo | null)?.frames).toBe(2);
+	});
+
+	it('drops a datagram left over from before a hard jump', () => {
+		const { links } = pair();
+		const base = { game: stickGame, hostId: 'A', peerIds: ['A', 'B'], owners: seatOwners(['A', 'B'], 0) };
+		const wire: Uint8Array[] = [];
+		const tapped: MatchLink = {
+			...links.B!,
+			send: (to, ch, data, reliable) => {
+				if (ch === 0) wire.push(data.slice());
+				else links.B!.send(to, ch, data, reliable);
+			},
+		};
+		const host = new MatchSession({ ...base, link: links.A!, isHost: true, config: cfg('seed', 2) });
+		const guest = new MatchSession({ ...base, link: tapped, isHost: false, config: cfg('seed', 2) });
+		host.snapshot(() => ({ frame: 4, state: { tick: 4 } }));
+		host.declareReady();
+		guest.declareReady();
+		// The guest samples for rows 3…12 on the first timeline; the datagrams are still in flight…
+		for (let frame = 0; frame < 10; frame++) {
+			guest.sendLocalInput(frame, [ip(0), ip(4)]);
+			guest.flush();
+		}
+		// …when the host puts everybody on frame 4. Rows 7 onward are the guest's to sample again.
+		host.publishLoad(4, { tick: 4 });
+		for (const datagram of wire.splice(0)) links.B!.send('all', 0, datagram, false);
+		expect(host.partialRowFor(4 + INPUT_DELAY)?.[1]).toBeUndefined();
+		// What it samples on the new timeline is what counts.
+		guest.sendLocalInput(4, [ip(0), ip(-4)]);
+		guest.flush();
+		for (const datagram of wire.splice(0)) links.B!.send('all', 0, datagram, false);
+		expect(host.partialRowFor(4 + INPUT_DELAY)?.[1]).toEqual(ip(-4));
 	});
 
 	it('rejects malformed input atomically instead of admitting impossible axes or duplicate seats', () => {
@@ -371,6 +457,46 @@ describe('the input exchange', () => {
 		const forged = new Uint8Array([0, 0, 0, INPUT_DELAY, 1, 1, 0, 4 + 4, 0]);
 		links.B!.send('A', 0, forged, false);
 		expect(host.have(INPUT_DELAY)).toBe(false);
+	});
+
+	// The origin byte says whose input a packet carries, and any peer can write any byte. Only the
+	// sender itself — or, on a mesh, the one peer designated to pass that origin's packets on — is
+	// believed about it.
+	it('does not let one machine speak for another', () => {
+		const ids = ['A', 'B', 'C'];
+		const { links } = room(ids);
+		const owners = seatOwners(ids, 0);
+		const sessions = Object.fromEntries(
+			ids.map((id) => [
+				id,
+				new MatchSession({
+					game: stickGame,
+					link: { ...links[id]!, topology: 'mesh' as const },
+					isHost: id === 'A',
+					hostId: 'A',
+					peerIds: ids,
+					owners,
+					config: cfg('seed', 3),
+				}),
+			])
+		) as Record<string, StickSession>;
+		for (const id of ids) sessions[id]!.declareReady();
+
+		// A's real packet for row 3, captured off the wire instead of delivered.
+		let packet: Uint8Array | undefined;
+		const tap = (sessions.A as unknown as { link: MatchLink }).link;
+		const send = tap.send;
+		tap.send = (to, ch, data, reliable) => (ch === 0 ? void (packet = data.slice()) : send(to, ch, data, reliable));
+		sessions.A!.sendLocalInput(0, [ip(4), ip(0), ip(0)]);
+		sessions.A!.flush();
+		expect(packet).toBeDefined();
+
+		// C is not A's carrier (B is): A's packet arriving from C is not believed…
+		links.C!.send('B', 0, packet!, false);
+		expect(sessions.B!.partialRowFor(INPUT_DELAY)?.[0]).toBeUndefined();
+		// …while the same bytes from B, the designated carrier, are.
+		links.B!.send('C', 0, packet!, false);
+		expect(sessions.C!.partialRowFor(INPUT_DELAY)?.[0]).toEqual(ip(4));
 	});
 
 	it('a peer that leaves mid-match leaves a seat doing what it did, not a stalled match', () => {

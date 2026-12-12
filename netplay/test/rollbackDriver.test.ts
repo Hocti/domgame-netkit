@@ -26,7 +26,7 @@ describe('RollbackDriver P0 lifecycle', () => {
 			droppedPeers: [],
 			sendLocalInput: vi.fn(),
 			forget: vi.fn(),
-			partialRowFor: (frame: number) => (frame === 13 ? [held, 0] : undefined),
+			partialRowFor: (row: number) => (row === 12 ? [held, 0] : undefined),
 			seatsForPeer: () => [],
 		} as unknown as TallySession;
 
@@ -39,19 +39,23 @@ describe('RollbackDriver P0 lifecycle', () => {
 
 	it('drops every seat of a departed peer so rollback does not stall at its budget', () => {
 		const game = new Tally(2);
+		const rows = new Map<number, (TallyInput | undefined)[]>();
 		const match = {
 			game: tallyGame,
 			inputDelay: 1,
 			rollbackFrames: 0,
 			ownedSeats: [0],
 			droppedPeers: [],
-			sendLocalInput: vi.fn(),
+			sendLocalInput: (frame: number, inputs: readonly TallyInput[]) =>
+				rows.set(frame + 1, [inputs[0]!, undefined]),
 			forget: vi.fn(),
-			partialRowFor: () => undefined,
+			partialRowFor: (row: number) => rows.get(row),
 			seatsForPeer: (id: string) => (id === 'remote' ? [1] : []),
 		} as unknown as TallySession;
 
 		const driver = new RollbackDriver<TallyState, TallyInput>(match, game, 2, () => false);
+		// Row 0 is the bootstrap row every machine agrees is idle; the remote seat owes row 1.
+		expect(driver.advance([0, 0])).not.toBe('stall');
 		expect(driver.advance([0, 0])).toBe('stall');
 		driver.dropPeer('remote');
 		expect(driver.advance([0, 0])).not.toBe('stall');

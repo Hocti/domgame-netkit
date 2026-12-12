@@ -5,4 +5,5 @@ CPU-seat predicate, and rollback budget. Feed local/remote confirmed inputs with
 then call `advance()`. It returns simulated state or `stalled`. `confirmedState`, `stateAt`, and
 `earliestRetainedFrame` expose retained history. `setMaxRollbackFrames` changes the live budget;
 `dropSeat` holds the last input; `recoverFrom` replaces a retained confirmed state and replays
-buffered rows to the former tip.
+buffered rows to the former tip. `stats` counts rollbacks, re-simulated frames, the deepest rewind,
+and how many guesses were checked and wrong.

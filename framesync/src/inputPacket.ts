@@ -123,6 +123,12 @@ export type RedundancyOptions = {
 	reliableFrames?: number;
 	minimumUnreliableFrames?: number;
 	marginFrames?: number;
+	/**
+	 * Frames the slowest receiver has not acknowledged yet — or, on a reliable transport, frames
+	 * never put on it. A datagram is never retransmitted, so every one of them rides again until
+	 * it is: what repairs a burst longer than the fixed window, and a link that loses one way only.
+	 */
+	backlogFrames?: number;
 };
 
 /** Choose a resend horizon from live tuning without exceeding one transport packet. */
@@ -137,6 +143,7 @@ export function inputRedundancy(options: RedundancyOptions): number {
 		reliableFrames = 2,
 		minimumUnreliableFrames = 8,
 		marginFrames = 2,
+		backlogFrames = 0,
 	} = options;
 	if (
 		![
@@ -148,6 +155,7 @@ export function inputRedundancy(options: RedundancyOptions): number {
 			reliableFrames,
 			minimumUnreliableFrames,
 			marginFrames,
+			backlogFrames,
 		].every(Number.isSafeInteger) ||
 		slotCount < 1 ||
 		inputBytes < 1 ||
@@ -156,16 +164,18 @@ export function inputRedundancy(options: RedundancyOptions): number {
 		rollbackFrames < 0 ||
 		reliableFrames < 1 ||
 		minimumUnreliableFrames < 1 ||
-		marginFrames < 0
+		marginFrames < 0 ||
+		backlogFrames < 0
 	) {
 		throw new RangeError('redundancy options must be non-negative safe integers with positive sizes.');
 	}
-	if (!unreliable) return clampFrameCount(reliableFrames);
+	// A reliable transport loses nothing, so the backlog there is the frames never put on it.
+	if (!unreliable) return clampFrameCount(Math.max(reliableFrames, backlogFrames));
 	const bytesPerFrame = slotCount * inputBytes;
 	const headerBytes = inputPacketHeaderBytes(slotCount);
 	const byBytes = Math.floor((maxPacketBytes - headerBytes) / bytesPerFrame);
 	if (byBytes < 1) throw new RangeError('maxPacketBytes cannot hold one input frame.');
-	const wanted = Math.max(minimumUnreliableFrames, delayFrames + rollbackFrames + marginFrames);
+	const wanted = Math.max(minimumUnreliableFrames, delayFrames + rollbackFrames + marginFrames, backlogFrames);
 	return Math.max(1, Math.min(255, Math.floor(wanted), byBytes));
 }
 

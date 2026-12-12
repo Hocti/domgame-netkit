@@ -148,8 +148,18 @@ export const HISTORY_KEPT_FRAMES = 64;
 // Half their difference is the true skew, with transit cancelled out; this is GGPO's `timesync` and
 // it is the reason no new field had to be added to the packet.
 
-/** Frames of lead worth correcting. Below this, the correction costs more than the offset. */
-export const HOLD_THRESHOLD = 2;
+/**
+ * Frames of lead worth correcting. **tuning**
+ *
+ * One, because the lead that matters is small. A machine riding the edge of what has arrived is
+ * held there by its own stalls at about `delay − transit` frames — under two on any link the delay
+ * is sized for — so a threshold of two never fired in exactly the case it exists for: measured on
+ * a 40 ms link at delay 4, the leading machine waited on 96 % of its frames and the other on none;
+ * at one it waits on under 2 %. Under rollback the same lead decides who does the predicting, and
+ * at two the leading machine re-simulated every correction while its peer re-simulated nothing.
+ * Lower than one and the estimate's own noise starts trading holds back and forth on a jittery link.
+ */
+export const HOLD_THRESHOLD = 1;
 
 /**
  * Frames between two corrections. One frame of pause every third of a second is well under what a

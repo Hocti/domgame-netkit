@@ -242,6 +242,15 @@ export class PulseSession<State> {
 		this.rtt.delete(id);
 	}
 
+	/**
+	 * Host only: tell every machine a peer is out, whatever told this one (a timeout, the room's
+	 * own membership, the peer saying so). One author for the ruling is what lets every machine
+	 * stop waiting for that peer on the same word.
+	 */
+	announceGone(id: string): void {
+		if (this.isHost) this.send('all', { t: 'x', peerId: id });
+	}
+
 	tick(): void {
 		const now = this.clock.wallNow();
 		if (this.lastTickAt && now - this.lastTickAt > this.peerTimeoutMs) {
@@ -413,7 +422,6 @@ export class PulseSession<State> {
 			if (id === this.port.selfId || this.gone.has(id) || now - seenAt <= timeout) continue;
 			if (!this.isHost && id !== this.hostId) continue;
 			this.declareGone(id);
-			if (this.isHost) this.send('all', { t: 'x', peerId: id });
 		}
 	}
 

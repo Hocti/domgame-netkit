@@ -89,6 +89,21 @@ describe('redundant input packets', () => {
 				rollbackFrames: 30,
 			})
 		).toBe(62);
+		// Unacknowledged frames ride again until they are acknowledged — up to the byte cap, never past it.
+		const backlog = {
+			unreliable: true,
+			slotCount: 1,
+			inputBytes: 2,
+			maxPacketBytes: 1200,
+			delayFrames: 2,
+			rollbackFrames: 4,
+		};
+		expect(inputRedundancy(backlog)).toBe(8);
+		expect(inputRedundancy({ ...backlog, backlogFrames: 40 })).toBe(40);
+		expect(inputRedundancy({ ...backlog, backlogFrames: 9000 })).toBe(255);
+		expect(inputRedundancy({ ...backlog, maxPacketBytes: 74, backlogFrames: 9000 })).toBe(33);
+		// A reliable transport repeats nothing — but a frame that never went out still has to go.
+		expect(inputRedundancy({ ...backlog, unreliable: false, backlogFrames: 5 })).toBe(5);
 		expect(
 			inputRedundancy({
 				unreliable: false,

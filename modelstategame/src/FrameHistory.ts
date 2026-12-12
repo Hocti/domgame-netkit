@@ -28,7 +28,14 @@ function defaultClone<T>(value: T): T {
 export class FrameHistory<State, Input = never> {
 	readonly capacity: number;
 	private readonly cloneRecord: (record: FrameRecord<State, Input>) => FrameRecord<State, Input>;
+	/**
+	 * The retained records are `records[start…]`. Dropping the oldest moves `start` instead of
+	 * shifting the array — which at capacity would be every element, every frame — and the dead
+	 * prefix is cut off once it is as long as the live part.
+	 */
 	private records: FrameRecord<State, Input>[] = [];
+	private start = 0;
+	/** Index of the inspected record among the retained ones, or −1 when there are none. */
 	private cursor = -1;
 
 	constructor(options: FrameHistoryOptions<State, Input> = {}) {
@@ -41,45 +48,49 @@ export class FrameHistory<State, Input = never> {
 	}
 
 	get length(): number {
-		return this.records.length;
+		return this.records.length - this.start;
 	}
 
 	get currentFrame(): number | undefined {
-		return this.records[this.cursor]?.frame;
+		return this.at(this.cursor)?.frame;
 	}
 
 	get latestFrame(): number | undefined {
-		return this.records.at(-1)?.frame;
+		return this.at(this.length - 1)?.frame;
 	}
 
 	get atLatest(): boolean {
-		return this.cursor >= 0 && this.cursor === this.records.length - 1;
+		return this.cursor >= 0 && this.cursor === this.length - 1;
 	}
 
 	record(value: FrameRecord<State, Input>): FrameRecord<State, Input> {
 		this.assertFrame(value.frame);
-		while (this.records.length && this.records.at(-1)!.frame >= value.frame) this.records.pop();
+		while (this.length && this.records.at(-1)!.frame >= value.frame) this.records.pop();
 		this.records.push(this.cloneRecord(value));
-		if (this.records.length > this.capacity) this.records.splice(0, this.records.length - this.capacity);
-		this.cursor = this.records.length - 1;
+		if (this.length > this.capacity) this.start = this.records.length - this.capacity;
+		if (this.start >= this.capacity) {
+			this.records = this.records.slice(this.start);
+			this.start = 0;
+		}
+		this.cursor = this.length - 1;
 		return this.current()!;
 	}
 
 	current(): FrameRecord<State, Input> | undefined {
-		const value = this.records[this.cursor];
+		const value = this.at(this.cursor);
 		return value === undefined ? undefined : this.cloneRecord(value);
 	}
 
 	latest(): FrameRecord<State, Input> | undefined {
-		const value = this.records.at(-1);
+		const value = this.at(this.length - 1);
 		return value === undefined ? undefined : this.cloneRecord(value);
 	}
 
 	seek(frame: number): FrameRecord<State, Input> | undefined {
 		this.assertFrame(frame);
-		const index = this.records.findIndex((value) => value.frame === frame);
+		const index = this.records.findIndex((value, at) => at >= this.start && value.frame === frame);
 		if (index < 0) return undefined;
-		this.cursor = index;
+		this.cursor = index - this.start;
 		return this.current();
 	}
 
@@ -90,7 +101,7 @@ export class FrameHistory<State, Input = never> {
 	}
 
 	stepForward(): FrameRecord<State, Input> | undefined {
-		if (this.cursor < 0 || this.cursor >= this.records.length - 1) return undefined;
+		if (this.cursor < 0 || this.cursor >= this.length - 1) return undefined;
 		this.cursor++;
 		return this.current();
 	}
@@ -101,13 +112,12 @@ export class FrameHistory<State, Input = never> {
 			return;
 		}
 		this.assertFrame(frame);
-		const keep = this.records.findLastIndex((value) => value.frame <= frame) + 1;
-		this.records.splice(keep);
-		this.cursor = this.records.length - 1;
+		while (this.length && this.records.at(-1)!.frame > frame) this.records.pop();
+		this.cursor = this.length - 1;
 	}
 
 	exportRecords(): FrameRecord<State, Input>[] {
-		return this.records.map((value) => this.cloneRecord(value));
+		return this.records.slice(this.start).map((value) => this.cloneRecord(value));
 	}
 
 	importRecords(values: readonly FrameRecord<State, Input>[]): void {
@@ -118,12 +128,18 @@ export class FrameHistory<State, Input = never> {
 			previous = value.frame;
 		}
 		this.records = values.slice(-this.capacity).map((value) => this.cloneRecord(value));
+		this.start = 0;
 		this.cursor = this.records.length - 1;
 	}
 
 	clear(): void {
 		this.records = [];
+		this.start = 0;
 		this.cursor = -1;
+	}
+
+	private at(index: number): FrameRecord<State, Input> | undefined {
+		return index < 0 ? undefined : this.records[this.start + index];
 	}
 
 	private assertFrame(frame: number): void {

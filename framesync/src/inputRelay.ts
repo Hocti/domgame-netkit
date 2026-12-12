@@ -1,7 +1,14 @@
 export type InputRelayEnvelope = {
 	/** Index into the session's immutable peer roster. */
 	originPeer: number;
-	/** Origin's newest contiguous input frame known for every peer. */
+	/**
+	 * Which input timeline the packet belongs to, as one byte. A hard jump (pause sync, resync,
+	 * load, migration) re-founds every machine's input rows; a datagram still in flight from before
+	 * it describes rows that no longer exist, and a receiver that took it would hold input its
+	 * sender is about to sample again, differently. Compared for equality only, so it may wrap.
+	 */
+	timeline: number;
+	/** Origin's newest contiguous input frame known for every peer — an acknowledgement. */
 	watermarks: number[];
 	/**
 	 * The origin's own recent history, as a short hash per frame — oldest first, the last one being
@@ -26,9 +33,9 @@ export type InputRelayEnvelope = {
 };
 
 const MAGIC = 0xf1;
-/** Bumped when byte 4 stopped being reserved-zero and became the digest's frame count. */
-const VERSION = 2;
-const FIXED_BYTES = 5;
+/** Bumped when the timeline byte was added after the digest's frame count. */
+const VERSION = 3;
+const FIXED_BYTES = 6;
 const DIGEST_HEADER_BYTES = 4;
 const DIGEST_HASH_BYTES = 2;
 
@@ -45,6 +52,7 @@ function digestBytes(frames: number): number {
 /** Wrap a game-independent input packet with origin, ack watermarks and a history digest. */
 export function encodeInputRelay(envelope: InputRelayEnvelope): Uint8Array {
 	assertByte(envelope.originPeer, 'originPeer');
+	assertByte(envelope.timeline, 'timeline');
 	if (envelope.watermarks.length < 1 || envelope.watermarks.length > 255) {
 		throw new RangeError('watermarks must contain 1..255 peers.');
 	}
@@ -68,6 +76,7 @@ export function encodeInputRelay(envelope: InputRelayEnvelope): Uint8Array {
 	output[2] = envelope.originPeer;
 	output[3] = envelope.watermarks.length;
 	output[4] = hashCount;
+	output[5] = envelope.timeline;
 	const view = new DataView(output.buffer);
 	for (let index = 0; index < envelope.watermarks.length; index++) {
 		const value = envelope.watermarks[index]!;
@@ -95,7 +104,8 @@ export function decodeInputRelay(
 	options: { peerCount: number; maxBytes?: number }
 ): InputRelayEnvelope | undefined {
 	if (!Number.isSafeInteger(options.peerCount) || options.peerCount < 1 || options.peerCount > 255) return undefined;
-	if (data.length < FIXED_BYTES || (options.maxBytes !== undefined && data.length > options.maxBytes)) return undefined;
+	if (data.length < FIXED_BYTES || (options.maxBytes !== undefined && data.length > options.maxBytes))
+		return undefined;
 	if (data[0] !== MAGIC || data[1] !== VERSION || data[3] !== options.peerCount) return undefined;
 	const originPeer = data[2]!;
 	const hashCount = data[4]!;
@@ -118,7 +128,7 @@ export function decodeInputRelay(
 		}
 		digest = { headFrame, hashes };
 	}
-	return { originPeer, watermarks, digest, payload: data.slice(payloadOffset) };
+	return { originPeer, timeline: data[5]!, watermarks, digest, payload: data.slice(payloadOffset) };
 }
 
 function assertByte(value: number, label: string): void {

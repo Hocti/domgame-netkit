@@ -105,6 +105,8 @@ export interface MatchObserver {
 	progress?(): void;
 	/** The match stopped for a reason of its own (a pause, a jump): an open stall is not one. */
 	settled?(): void;
+	/** A wrong guess was corrected: `frames` frames were re-simulated before this one ran. */
+	rolledBack?(frames: number): void;
 	/** Step mode and the frames still owed by it, whenever either changes in the runner. */
 	stepCredit?(on: boolean, credit: number): void;
 }

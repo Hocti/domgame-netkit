@@ -12,6 +12,10 @@ only.
   must keep running when `requestAnimationFrame` is withheld (root AGENTS.md rule 17).
 - **Wire constants are protocol.** Everything in `src/tuning.ts` must match on every machine; change
   them as a protocol change, not a tweak.
+- **Test a protocol change in the lab first** (`src/lab`, [docs/LAB.md](docs/LAB.md)): whole
+  matches on virtual time over `netlobby`'s impairment engine, with sync, truth and presentation
+  checked on every frame. `test/lab.test.ts` is the scenario list; add the case that would have
+  caught the bug. `netlobby` is a dev dependency for those tests only — `src/` may not import it.
 - Tests use neutral games (`test/fixtures.ts`). End-to-end tests with a real game belong to that
   game. The template consumes `dist/` types: run `pnpm --filter @hocti/netplay build` after
   changing the public API.

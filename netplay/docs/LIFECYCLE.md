@@ -10,7 +10,9 @@
    `runner.advance(sample)` and draw unless it answers `'handshake'` or `'finished'`. Sounds and
    results go in the `present` hook; re-presentation after a hard jump in `onJump`.
 5. Pause through `session.requestPause(frame)` / `requestResume()`; tell the runner with
-   `pauseChanged(paused)`. Drop departed peers with `runner.dropPeer(id)`; on a host's departure
-   try `session.migrateHost(successor)`, else end the match.
+   `pauseChanged(paused)` and stop calling `advance` while paused. Drop departed peers with
+   `runner.dropPeer(id)` — on the host that also tells every machine and puts the match on one
+   confirmed frame, so the departed seat goes idle on the same frame everywhere. On a host's
+   departure try `session.migrateHost(successor)`, else end the match.
 6. Leaving: `session.declareLeaving()`, then `runner.dispose()` (disposes the session) before the
    transport.

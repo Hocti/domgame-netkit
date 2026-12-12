@@ -45,6 +45,20 @@ export type RollbackSessionOpts<S, I> = {
 /** What `advance()` actually did. `stalled` carries no frame — nothing was simulated this call. */
 export type AdvanceResult<S> = { stalled: false; state: S; frame: number } | { stalled: true };
 
+/** Running totals since construction — what prediction has cost so far. */
+export type RollbackStats = {
+	/** Times a contradicted guess forced a rewind. */
+	rollbacks: number;
+	/** Frames re-simulated by those rewinds, in total. */
+	resimulatedFrames: number;
+	/** The deepest single rewind, in frames. */
+	maxRollbackDepth: number;
+	/** Guesses whose real input has since arrived. */
+	guessesChecked: number;
+	/** …of which the real input was different. */
+	guessesWrong: number;
+};
+
 type HistoryEntry<S, I> = {
 	state: S;
 	usedInputs: I[];
@@ -56,7 +70,7 @@ type HistoryEntry<S, I> = {
  *  in `evict()`). */
 const EVICTION_SLACK = 1;
 
-const defaultInputsEqual = <I>(a: I, b: I): boolean => JSON.stringify(a) === JSON.stringify(b);
+const defaultInputsEqual = <I>(a: I, b: I): boolean => a === b || JSON.stringify(a) === JSON.stringify(b);
 
 export class RollbackSession<S, I> {
 	private readonly sim: Simulatable<S, I>;
@@ -90,6 +104,16 @@ export class RollbackSession<S, I> {
 	private lastKnownFrame: number[];
 
 	private history = new Map<number, HistoryEntry<S, I>>();
+	/** The oldest simulated frame whose guess has been contradicted since the last reconcile —
+	 *  found as each real input lands (see `setConfirmed`), so `reconcile` never has to search. */
+	private dirtyFrom: number | null = null;
+	private readonly totals: RollbackStats = {
+		rollbacks: 0,
+		resimulatedFrames: 0,
+		maxRollbackDepth: 0,
+		guessesChecked: 0,
+		guessesWrong: 0,
+	};
 
 	constructor(opts: RollbackSessionOpts<S, I>) {
 		if (opts.sim.fullState === undefined) throw new Error('RollbackSession: sim has no state yet');
@@ -116,6 +140,10 @@ export class RollbackSession<S, I> {
 
 	get rollbackBudget(): number {
 		return this.maxRollbackFrames;
+	}
+
+	get stats(): Readonly<RollbackStats> {
+		return this.totals;
 	}
 
 	/**
@@ -183,6 +211,8 @@ export class RollbackSession<S, I> {
 			recovered = this.sim.processFrame(row);
 			this.history.set(f, { state: recovered, usedInputs: row, wasPredicted: predicted });
 		}
+		// Every frame after the checkpoint was just re-simulated with the inputs now known.
+		if (this.dirtyFrom !== null && this.dirtyFrom > frame) this.dirtyFrom = null;
 		this.evict();
 		return recovered;
 	}
@@ -201,7 +231,12 @@ export class RollbackSession<S, I> {
 
 	/** A seat is gone — hold its last input like a CPU seat from now on. One-way. */
 	dropSeat(seat: number): void {
+		if (this.droppedSeats.has(seat)) return;
 		this.droppedSeats.add(seat);
+		// Frames already simulated on a guess for this seat were guessed by `predict`; from here on
+		// they are ruled to hold its last real input instead. The two only coincide for the default
+		// predictor, so re-simulate them rather than rely on that.
+		for (const [frame, entry] of this.history) if (entry.wasPredicted[seat]) this.markDirty(frame);
 	}
 
 	private setConfirmed(seat: number, frame: number, input: I): void {
@@ -214,6 +249,16 @@ export class RollbackSession<S, I> {
 		if (!row) this.confirmedRows.set(frame, (row = new Array(this.seats).fill(undefined)));
 		if (row[seat] !== undefined) return; // first write wins — same rule `MatchSession.put` uses
 		row[seat] = input;
+		// The one moment this guess can be checked, so it is checked here and never searched for.
+		const simulated = this.history.get(frame);
+		if (simulated?.wasPredicted[seat]) {
+			this.totals.guessesChecked++;
+			if (this.inputsEqual(input, simulated.usedInputs[seat]!)) simulated.wasPredicted[seat] = false;
+			else {
+				this.totals.guessesWrong++;
+				this.markDirty(frame);
+			}
+		}
 		if (frame === this.confirmedUpTo[seat]! + 1) {
 			// Only a contiguous input can become the basis for a prediction. An input for F+N may
 			// arrive first, but using it to predict the missing F would look into the future (and can
@@ -249,34 +294,31 @@ export class RollbackSession<S, I> {
 		return { stalled: false, state, frame: nextFrame };
 	}
 
-	/** Rewind-and-resim, only if some frame's guess has since been confirmed (or contradicted) —
-	 *  see this file's header. Scans oldest-kept-first so the earliest divergence, not the latest,
-	 *  is what gets corrected; resimulating forward from there naturally corrects every later
-	 *  frame in the same pass. */
-	private reconcile(): void {
-		let rewindTo: number | null = null;
-		outer: for (const [f, h] of [...this.history.entries()].sort((a, b) => a[0] - b[0])) {
-			const row = this.confirmedRows.get(f);
-			if (!row) continue;
-			for (let s = 0; s < this.seats; s++) {
-				if (!h.wasPredicted[s]) continue;
-				const real = row[s];
-				if (real === undefined) continue;
-				if (!this.inputsEqual(real, h.usedInputs[s]!)) {
-					rewindTo = f;
-					break outer;
-				}
-			}
-		}
-		if (rewindTo === null) return;
+	private markDirty(frame: number): void {
+		if (this.dirtyFrom === null || frame < this.dirtyFrom) this.dirtyFrom = frame;
+	}
 
-		const priorState = rewindTo === this.startFrame + 1 ? this.baseState : this.history.get(rewindTo - 1)!.state;
+	/** Rewind-and-resim from the oldest contradicted guess — see this file's header. Resimulating
+	 *  forward from there corrects every later frame in the same pass. */
+	private reconcile(): void {
+		const rewindTo = this.dirtyFrom;
+		this.dirtyFrom = null;
+		if (rewindTo === null || rewindTo > this.currentFrame) return;
+
+		const priorState = rewindTo === this.startFrame + 1 ? this.baseState : this.history.get(rewindTo - 1)?.state;
+		// Aged out of the kept window: the stall check makes this unreachable while the budget holds,
+		// and a frame that cannot be rewound to is one a checkpoint has to repair instead.
+		if (priorState === undefined) return;
 		this.sim.restore(priorState);
 		for (let f = rewindTo; f <= this.currentFrame; f++) {
 			const { row, predicted } = this.assembleRow(f);
 			const state = this.sim.processFrame(row);
 			this.history.set(f, { state, usedInputs: row, wasPredicted: predicted });
 		}
+		const depth = this.currentFrame - rewindTo + 1;
+		this.totals.rollbacks++;
+		this.totals.resimulatedFrames += depth;
+		this.totals.maxRollbackDepth = Math.max(this.totals.maxRollbackDepth, depth);
 	}
 
 	private assembleRow(frame: number): { row: I[]; predicted: boolean[] } {
@@ -302,7 +344,8 @@ export class RollbackSession<S, I> {
 				row[s] = real;
 				predicted[s] = false;
 			} else {
-				const framesAhead = frame - (this.lastKnownFrame[s] === -Infinity ? this.startFrame : this.lastKnownFrame[s]!);
+				const framesAhead =
+					frame - (this.lastKnownFrame[s] === -Infinity ? this.startFrame : this.lastKnownFrame[s]!);
 				row[s] = this.predict(this.lastKnown[s], framesAhead);
 				predicted[s] = true;
 			}
@@ -319,7 +362,12 @@ export class RollbackSession<S, I> {
 	 */
 	private evict(): void {
 		const floor = this.earliestRetainedFrame;
-		for (const f of this.history.keys()) if (f < floor) this.history.delete(f);
+		// History is written in frame order and re-simulation overwrites in place, so the map's
+		// own order is frame order and the scan can stop at the first frame worth keeping.
+		for (const f of this.history.keys()) {
+			if (f >= floor) break;
+			this.history.delete(f);
+		}
 		for (const f of this.confirmedRows.keys()) if (f < floor) this.confirmedRows.delete(f);
 	}
 }

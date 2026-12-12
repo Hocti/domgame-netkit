@@ -14,10 +14,16 @@
 // driver that only checked it once at construction could never predict in real play, so the loop
 // keeps this alive across the whole match once built and calls `syncBudget()` every frame.
 //
+// **One row, two names.** A session row `f` is the input that turns state `f` into state `f + 1`.
+// `RollbackSession` numbers an input by the state it produces, so row `f` is its frame `f + 1` —
+// and that `+ 1` appears in this file and nowhere else. Because both paths read the same row for the
+// same transition, a machine may arm prediction a frame earlier or later than its peers and still
+// compute the identical match.
+//
 // **Game-agnostic.** The simulation is anything `rollback` can drive (`Simulatable`) whose state
 // names its own frame as `tick` — 0 at kick-off, +1 per simulated frame, frozen while paused — and
 // the idle input comes from the session's `MatchGame`.
-import { RollbackSession, type Simulatable } from 'rollback';
+import { RollbackSession, type RollbackStats, type Simulatable } from 'rollback';
 import type { MatchConfigShape } from './matchGame';
 import type { MatchSession } from './matchSession';
 
@@ -47,18 +53,17 @@ export class RollbackDriver<State extends TickedState, Input> {
 			maxRollbackFrames: match.rollbackFrames,
 		});
 
-		// A live arm is not a new match. The lockstep path may already have sampled real input for
-		// the delay-sized future window, and RollbackSession is intentionally first-write-wins.
-		// Import that row before adding anything; writing idle first would permanently eat a real
-		// button press. Only frame zero is allowed to invent idle bootstrap rows: there genuinely
-		// was no earlier controller sample then. A hard jump's `MatchSession.refound` has already
-		// materialised its agreed idle rows, so it follows the import path too.
-		for (let f = this.startFrame + 1; f < this.startFrame + match.inputDelay; f++) {
-			const row = match.partialRowFor(f);
+		// A live arm is not a new match. The lockstep path has already sampled real input for the
+		// delay-sized window ahead, and RollbackSession is first-write-wins, so those rows are
+		// imported before anything else is written; inventing idle there would eat a real button
+		// press. Frame zero is the one place idle is invented: no controller was read before it. A
+		// hard jump's `MatchSession.refound` has already materialised its agreed idle rows.
+		for (let row = this.startFrame; row < this.startFrame + match.inputDelay; row++) {
+			const inputs = match.partialRowFor(row);
 			for (let seat = 0; seat < seats; seat++) {
-				const input = row?.[seat];
-				if (input !== undefined) this.session.receiveRemoteInput(seat, f, input);
-				else if (this.startFrame === 0) this.session.receiveRemoteInput(seat, f, this.idle);
+				const input = inputs?.[seat];
+				if (input !== undefined) this.session.receiveRemoteInput(seat, row + 1, input);
+				else if (this.startFrame === 0) this.session.receiveRemoteInput(seat, row + 1, this.idle);
 			}
 		}
 		for (const id of match.droppedPeers) this.dropPeer(id);
@@ -76,6 +81,11 @@ export class RollbackDriver<State extends TickedState, Input> {
 
 	get confirmedFrame(): number {
 		return this.session.confirmedFrame;
+	}
+
+	/** What prediction has cost so far — see `RollbackSession.stats`. */
+	get stats(): Readonly<RollbackStats> {
+		return this.session.stats;
 	}
 
 	/** A retained frame's corrected state, for diagnostics and same-frame verification. */
@@ -106,32 +116,31 @@ export class RollbackDriver<State extends TickedState, Input> {
 		// Unchanged from the lockstep path: `MatchSession` still owns sampling-ahead-by-delay and
 		// putting the packet on the wire.
 		this.match.sendLocalInput(tick, local);
-		const targetFrame = tick + this.match.inputDelay;
-		for (const seat of this.match.ownedSeats)
-			this.session.setLocalInput(seat, targetFrame, local[seat] ?? this.idle);
+		const head = tick + this.match.inputDelay;
 
-		// A **bounded re-scan**, not a one-shot "highest frame checked" ratchet: a frame polled
-		// before its packet has actually arrived would otherwise never be checked again (the
-		// packet lands moments later, but nothing re-reads `partialRowFor` for that frame once
-		// it's been looked at once), permanently losing input that was only ever briefly late.
-		// `receiveRemoteInput` is idempotent — first write wins — so repeating an already-known
-		// frame here costs nothing. The window only needs to cover what could plausibly still be
-		// outstanding: the rollback budget plus the input delay, with a little slack.
-		const lookback = this.match.rollbackFrames + this.match.inputDelay + 2;
-		const from = Math.max(this.startFrame + 1, targetFrame - lookback);
-		for (let f = from; f <= targetFrame; f++) {
-			const row = this.match.partialRowFor(f);
-			if (!row) continue;
-			row.forEach((input, seat) => {
-				if (input !== undefined && !this.match.ownedSeats.includes(seat))
-					this.session.receiveRemoteInput(seat, f, input);
-			});
+		// Every seat is read back from the session's rows, this machine's own included: what went
+		// on the wire is the one record every machine shares, and the session decides which row a
+		// sample lands in (a delay that has just moved fills or skips rows).
+		//
+		// Re-read from the first unconfirmed row every call, not from a ratchet: a row polled before
+		// its packet arrived would otherwise never be read again. And from there rather than from a
+		// window sized by the current tuning — a budget that has just been lowered leaves the tip
+		// further ahead of the confirmed frontier than the new numbers describe, and rows the window
+		// no longer reached were never handed over at all. `receiveRemoteInput` is first-write-wins,
+		// so repeating a known row costs nothing.
+		for (let row = Math.max(this.startFrame, this.session.confirmedFrame); row <= head; row++) {
+			const inputs = this.match.partialRowFor(row);
+			if (!inputs) continue;
+			for (let seat = 0; seat < inputs.length; seat++) {
+				const input = inputs[seat];
+				if (input !== undefined) this.session.receiveRemoteInput(seat, row + 1, input);
+			}
 		}
 
 		const result = this.session.advance();
 		// Unlike lockstep, rollback needs a small past window; it does not need an unbounded
-		// MatchSession map. Keep exactly the oldest frame the engine could still revisit.
-		this.match.forget(this.session.earliestRetainedFrame);
+		// MatchSession map. Keep exactly the oldest row the engine could still revisit.
+		this.match.forget(this.session.earliestRetainedFrame - 1);
 		return result.stalled ? 'stall' : result.state;
 	}
 }
