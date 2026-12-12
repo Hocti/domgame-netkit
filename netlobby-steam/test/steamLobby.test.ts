@@ -94,6 +94,17 @@ describe('SteamLobby', () => {
 		await vi.waitFor(() => expect(fake.api.send).toHaveBeenCalledWith('2', 1, [3, 4], 'reliable'));
 	});
 
+	it('refuses to open a room with a password it would not check', async () => {
+		const fake = bridge();
+		win().__STEAM_API__ = { query: async () => emptySnapshot(480), net: fake.api };
+		const lobby = createSteamLobby()!;
+		await lobby.init();
+		await expect(lobby.createRoom({ name: 'locked', maxMembers: 4, password: 'pong' })).rejects.toMatchObject({
+			code: 'unsupported',
+		});
+		expect(lobby.room).toBeNull();
+	});
+
 	it("passes the game's own lobby protocol tag to every list and create", async () => {
 		const fake = bridge();
 		win().__STEAM_API__ = { query: async () => emptySnapshot(480), net: fake.api };

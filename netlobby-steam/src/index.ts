@@ -167,6 +167,10 @@ export class SteamLobby implements INetLobby {
 	}
 
 	async createRoom(opts: CreateRoomOpts): Promise<RoomDetail> {
+		// Refused rather than dropped: a room opened without the lock its host asked for is open to
+		// everyone while the host believes it is closed. `caps.passwords` is false, so a game that
+		// wants a lock here keeps it in lobby data and checks it itself.
+		if (opts.password) throw new NetError('unsupported', 'a Steam lobby does not check room passwords');
 		try {
 			const value = await this.bridge().createRoom({
 				name: opts.name,
