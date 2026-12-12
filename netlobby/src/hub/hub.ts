@@ -1,8 +1,8 @@
-import { RealClock } from '../src/clock.ts';
-import { Impairer, PERFECT, PRESETS, type LinkImpair, type PresetName } from '../src/impair.ts';
-import { Rng } from '../src/rng.ts';
-import { RoomDirectory, type Notice } from '../src/rooms.ts';
-import { NetError, type NetCaps, type PeerId, type RoomBrief, type RoomDetail, type SendMode } from '../src/types.ts';
+import { RealClock } from '../clock.ts';
+import { Impairer, PERFECT, PRESETS, type LinkImpair, type PresetName } from '../impair.ts';
+import { Rng } from '../rng.ts';
+import { RoomDirectory, type Notice } from '../rooms.ts';
+import { NetError, type NetCaps, type PeerId, type RoomBrief, type RoomDetail, type SendMode } from '../types.ts';
 
 type ResValue = RoomDetail | RoomBrief[] | PeerId[];
 import {
@@ -15,7 +15,7 @@ import {
 	type RtcSignal,
 	type S2C,
 	type S2CEvent,
-} from '../src/ws/protocol.ts';
+} from '../ws/protocol.ts';
 import type { WsLike } from './conn.ts';
 
 /**
@@ -57,7 +57,11 @@ export class ServerHub {
 		this.opts = opts;
 		this.rng = new Rng(opts.seed ?? String(Date.now()));
 		this.impair = new Impairer(this.clock, this.rng, opts.impair ?? PERFECT);
-		this.dir = new RoomDirectory({ maxMembers: opts.maxMembers ?? 4, maxRooms: opts.maxRooms });
+		this.dir = new RoomDirectory({
+			maxMembers: opts.maxMembers ?? 4,
+			maxRooms: opts.maxRooms,
+			roomId: opts.roomId,
+		});
 		const honest = opts.honest ?? false;
 		// A socket can die without ever firing `close` (a killed process, a dropped wifi card on a
 		// dev machine). Left alone that leaves a room nobody can rejoin, which §12.2 calls out as
@@ -143,7 +147,14 @@ export class ServerHub {
 					msg.token.length <= MAX_TOKEN_LENGTH
 						? msg.token
 						: undefined;
-				id = `p${this.nextPeer++}`;
+				const wanted =
+					this.opts.clientIds &&
+					typeof msg.id === 'string' &&
+					CLIENT_ID.test(msg.id) &&
+					!this.conns.has(msg.id)
+						? msg.id
+						: undefined;
+				id = wanted ?? `p${this.nextPeer++}`;
 				const now = Date.now();
 				this.conns.set(id, {
 					id,
@@ -503,6 +514,8 @@ export class ServerHub {
 const HUB = 'hub';
 /** Caps on what a `hello` may ask every other peer to store and display. */
 const MAX_NAME_LENGTH = 64;
+/** Never the shape of a hub-assigned id (`p1`), so a chosen id cannot collide with a later one. */
+const CLIENT_ID = /^c[A-Za-z0-9_-]{7,31}$/;
 const MAX_AVATAR_URL_LENGTH = 2048;
 /** An identity token shorter than this is too guessable to ban by; longer is a memory lever. */
 const MIN_TOKEN_LENGTH = 16;
@@ -535,6 +548,14 @@ export type ServerHubOpts = {
 	idleTimeoutMs?: number;
 	/** How often to ping a quiet connection. Default 10 s. */
 	pingIntervalMs?: number;
+	/** Name the next room — see `RoomDirectoryOpts.roomId`. */
+	roomId?: () => string;
+	/**
+	 * Let a client keep the peer id it asks for in `hello`. For a hub one player runs for their own
+	 * room, where each client already has an id that the rest of its session uses. A shared relay
+	 * leaves this off: ids there are the server's to hand out.
+	 */
+	clientIds?: boolean;
 };
 
 type Conn = {

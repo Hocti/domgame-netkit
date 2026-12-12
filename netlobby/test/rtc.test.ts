@@ -1,6 +1,6 @@
 import { createServer, type Server } from 'node:http';
 import { afterAll, describe, expect, it } from 'vitest';
-import { ServerHub, type ServerHubOpts } from '../server/hub';
+import { ServerHub, type ServerHubOpts } from '../src/hub/hub';
 import { WsSocket } from '../server/wsframe';
 import { Ch, WsLobby, type INetLobby } from '../src/index';
 import { runConformance, type Harness } from './conformance';

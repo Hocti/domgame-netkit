@@ -10,3 +10,15 @@ export { LoopbackHub, type LoopbackHubOpts } from './loopback/hub';
 export { LoopbackLobby } from './loopback/lobby';
 export { WsLobby, type WsLobbyOpts, type WsLobbyRtcOpts } from './ws/lobby';
 export { RtcMesh, type RtcFactory, type RtcLink, type RtcMeshOpts } from './rtc/mesh';
+export { ServerHub, type ServerHubOpts } from './hub/hub';
+export type { WsHandlers, WsLike } from './hub/conn';
+export type { LobbySocket } from './ws/lobby';
+export {
+	P2pLobby,
+	type P2pLobbyOpts,
+	type Rendezvous,
+	type RendezvousAnswer,
+	type RendezvousOffer,
+	type RendezvousRoomInfo,
+} from './p2p/lobby';
+export { channelAsHubSocket, channelAsLobbySocket, socketPair } from './p2p/sockets';

@@ -1,6 +1,6 @@
 import { PRESETS, type PresetName } from '../src/impair.ts';
 import { BunWs } from './bunws.ts';
-import { ServerHub } from './hub.ts';
+import { ServerHub } from '../src/hub/hub.ts';
 import { createNetlobbyServer, makeRouter, type NetlobbyServerOpts } from './create.ts';
 
 /**

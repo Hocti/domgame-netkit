@@ -29,11 +29,11 @@ export class RoomDirectory {
 	private readonly rooms = new Map<RoomId, DirRoom>();
 	private nextRoom = 1;
 
-	private readonly opts: { maxMembers: number; roomIdPrefix?: string; maxRooms?: number };
+	private readonly opts: RoomDirectoryOpts;
 
 	// Plain assignment, not a parameter property — see the note in server/wsframe.ts: node's
 	// strip-only TypeScript support rejects those, and this file is on the dev server's path.
-	constructor(opts: { maxMembers: number; roomIdPrefix?: string; maxRooms?: number }) {
+	constructor(opts: RoomDirectoryOpts) {
 		this.opts = opts;
 	}
 
@@ -121,7 +121,7 @@ export class RoomDirectory {
 		}
 		const password = checkPassword(opts.password);
 		const room: DirRoom = {
-			id: `${this.opts.roomIdPrefix ?? 'room'}-${this.nextRoom++}`,
+			id: this.opts.roomId?.() ?? `${this.opts.roomIdPrefix ?? 'room'}-${this.nextRoom++}`,
 			name: opts.name,
 			maxMembers: opts.maxMembers,
 			visibility: opts.visibility ?? 'public',
@@ -330,6 +330,14 @@ export class RoomDirectory {
  * listed first because that is the delivery order every adapter must honour — a `memberJoin`
  * handler has to be able to read the new member out of `room` without asking again.
  */
+export type RoomDirectoryOpts = {
+	maxMembers: number;
+	roomIdPrefix?: string;
+	maxRooms?: number;
+	/** Name the next room, for a host whose room is already known elsewhere under an id. */
+	roomId?: () => RoomId;
+};
+
 export type Notice = { to: PeerId; room: RoomDetail | null; events: S2CEvent[] };
 
 type DirPeer = {
@@ -393,7 +401,7 @@ function applyPatch(target: Record<string, string>, patch: Record<string, string
 	}
 }
 
-function matchFilter(value: string | undefined, f: RoomFilter): boolean {
+export function matchFilter(value: string | undefined, f: RoomFilter): boolean {
 	switch (f.cmp ?? 'eq') {
 		case 'eq':
 			return value === f.value;

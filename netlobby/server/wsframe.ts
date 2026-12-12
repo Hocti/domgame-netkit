@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
-import type { WsHandlers, WsLike } from './conn.ts';
+import type { WsHandlers, WsLike } from '../src/hub/conn.ts';
 
 /**
  * A minimal RFC 6455 server: handshake, frames, ping/pong, close. About a hundred lines, and

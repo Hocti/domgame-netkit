@@ -73,7 +73,7 @@ import {
  * real mesh and a detour on everything else.
  */
 export class WsLobby extends BaseLobby implements INetLobby {
-	private ws: WebSocket | null = null;
+	private ws: LobbySocket | null = null;
 	private nextRid: ReqId = 1;
 	private readonly pending = new Map<ReqId, Pending>();
 	private _caps: NetCaps = OFFLINE_CAPS;
@@ -107,7 +107,7 @@ export class WsLobby extends BaseLobby implements INetLobby {
 		if (this._self) return Promise.resolve(this._self);
 
 		return new Promise((resolve, reject) => {
-			const ws = new WebSocket(this.url);
+			const ws = this.opts.socket?.() ?? webSocket(this.url);
 			ws.binaryType = 'arraybuffer';
 			this.ws = ws;
 
@@ -144,9 +144,10 @@ export class WsLobby extends BaseLobby implements INetLobby {
 					avatarUrl: this.opts.avatarUrl,
 					friends: this.opts.friends,
 					token: this.opts.identityToken,
+					id: this.opts.peerId,
 				});
 			ws.onerror = () => fail(`cannot reach ${this.url}`);
-			ws.onclose = (e: CloseEvent) => {
+			ws.onclose = (e) => {
 				this.stopKeepalive();
 				this.failAllPending('connection closed');
 				if (!this._self) fail(`connection to ${this.url} closed before handshake`);
@@ -160,7 +161,7 @@ export class WsLobby extends BaseLobby implements INetLobby {
 						fatal: true,
 					});
 			};
-			ws.onmessage = (e: MessageEvent) => {
+			ws.onmessage = (e) => {
 				if (typeof e.data === 'string') {
 					const msg = decodeText<S2C>(e.data);
 					if (!msg) return;
@@ -302,7 +303,7 @@ export class WsLobby extends BaseLobby implements INetLobby {
 	 *
 	 * Belt and braces, not the primary mechanism: the server also pings, and a pong comes back from
 	 * a throttled background tab on time because no JavaScript of ours is involved (see
-	 * `server/conn.ts`). This still matters for a server backend that cannot ping, and it is the
+	 * `src/hub/conn.ts`). This still matters for a server backend that cannot ping, and it is the
 	 * one heartbeat that proves the *application* is alive rather than just the socket.
 	 */
 	private startKeepalive(): void {
@@ -517,8 +518,34 @@ export type WsLobbyRtcOpts = {
 	factory?: RtcFactory;
 };
 
+/**
+ * What {@link WsLobby} needs from its connection: the part of `WebSocket` it uses. Anything that
+ * carries ordered, reliable text and binary messages can stand in — an `RTCDataChannel`, or a
+ * pipe to a hub in the same page.
+ */
+export type LobbySocket = {
+	binaryType: string;
+	/** `1` while open, as on a `WebSocket`. */
+	readonly readyState: number;
+	onopen: (() => void) | null;
+	onerror: (() => void) | null;
+	onclose: ((e: { code?: number; reason?: string }) => void) | null;
+	onmessage: ((e: { data: unknown }) => void) | null;
+	send(data: string | Uint8Array<ArrayBuffer>): void;
+	close(): void;
+};
+
+/** `WebSocket` is a {@link LobbySocket} in everything but the `this` its handler types declare. */
+function webSocket(url: string): LobbySocket {
+	return new WebSocket(url) as unknown as LobbySocket;
+}
+
 export type WsLobbyOpts = {
 	name: string;
+	/** Connect over this instead of a `WebSocket` to the url. */
+	socket?: () => LobbySocket;
+	/** Ask the hub for this peer id. Granted only by a hub run with `clientIds`. */
+	peerId?: string;
 	avatarUrl?: string;
 	requestTimeoutMs?: number;
 	/**

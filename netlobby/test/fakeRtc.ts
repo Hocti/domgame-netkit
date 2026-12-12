@@ -52,6 +52,16 @@ export class FakeRtcWorld {
 	}
 
 	/** Peer connections still alive, so a test can assert the mesh really does clean up after itself. */
+	/** The pair stops hearing each other without either end closing: a cable pulled, a tab killed. */
+	stall(a: string, b: string): void {
+		for (const pc of this.pcs.values()) {
+			if (!pc.other || pair(pc.owner, pc.other.owner) !== pair(a, b)) continue;
+			if (pc.connectionState !== 'connected') continue;
+			pc.connectionState = 'disconnected';
+			pc.onconnectionstatechange?.();
+		}
+	}
+
 	liveConnections(): number {
 		return [...this.pcs.values()].filter((p) => p.connectionState !== 'closed').length;
 	}
@@ -80,6 +90,8 @@ class FakePc {
 	other: FakePc | null = null;
 
 	signalingState: RTCSignalingState = 'stable';
+	/** Nothing to gather: a fake description is complete the moment it exists. */
+	iceGatheringState: RTCIceGatheringState = 'complete';
 	connectionState: RTCPeerConnectionState = 'new';
 	remoteDescription: { type: string; sdp: string } | null = null;
 	localDescription: { type: string; sdp: string } | null = null;
@@ -161,6 +173,8 @@ class FakePc {
 	close(): void {
 		this.connectionState = 'closed';
 		this.channel?._close();
+		// The far end learns of it, as it does from a real connection's teardown.
+		soon(() => this.other?.channel?._close());
 	}
 }
 
@@ -197,6 +211,7 @@ class FakeChannel {
 
 	close(): void {
 		this._close();
+		soon(() => this.pc.other?.channel?._close());
 	}
 
 	_open(): void {

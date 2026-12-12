@@ -368,6 +368,7 @@ export function runConformance(makeHarness: () => Promise<Harness> | Harness): v
 				await expect(again.joinRoom(room.id)).rejects.toMatchObject({ code: 'banned' });
 
 				// The ban belongs to the room, not to the host who issued it.
+				if (!a!.caps.hostAutoMigrate) return;
 				const changed = once(c!, 'hostChanged');
 				await a!.leaveRoom();
 				expect((await changed).id).toBe(c!.self!.id);

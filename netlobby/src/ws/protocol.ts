@@ -132,7 +132,9 @@ export type C2S =
 	// `token` is the client's identity for a ban (`WsLobbyOpts.identityToken`). It is a secret
 	// between this client and the server: the server never repeats it to anyone, so it cannot be
 	// read off a member list and presented by someone else.
-	| { t: 'hello'; v: number; name: string; avatarUrl?: string; friends?: PeerId[]; token?: string }
+	//
+	// `id` asks for a peer id of the client's choosing. Only a hub run with `clientIds` grants it.
+	| { t: 'hello'; v: number; name: string; avatarUrl?: string; friends?: PeerId[]; token?: string; id?: PeerId }
 	| { t: 'listRooms'; rid: ReqId; filters?: RoomFilter[]; max?: number }
 	| { t: 'roomDetail'; rid: ReqId; id: RoomId }
 	| { t: 'createRoom'; rid: ReqId; opts: CreateRoomOpts }

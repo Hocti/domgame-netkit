@@ -2,7 +2,7 @@ import { createServer, type IncomingMessage } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { extname, join, normalize } from 'node:path';
 import type { LinkImpair, PresetName } from '../src/impair.ts';
-import { ServerHub, type ServerHubOpts } from './hub.ts';
+import { ServerHub, type ServerHubOpts } from '../src/hub/hub.ts';
 import { WsSocket } from './wsframe.ts';
 
 /**

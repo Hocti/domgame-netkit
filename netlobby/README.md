@@ -9,7 +9,10 @@ a WebSocket relay, a WebRTC mesh, or the two at once) is a startup decision, not
 ```ts
 import { LoopbackHub, Ch } from 'netlobby';
 
-const hub = new LoopbackHub({ seed: 'demo', impair: { latencyMs: 80, jitterMs: 20, lossPct: 5, reorderPct: 2, dupPct: 0 } });
+const hub = new LoopbackHub({
+	seed: 'demo',
+	impair: { latencyMs: 80, jitterMs: 20, lossPct: 5, reorderPct: 2, dupPct: 0 },
+});
 
 const host = hub.createPeer({ name: 'peter' });
 const guest = hub.createPeer({ name: 'mary' });
@@ -39,50 +42,50 @@ rules shaped the API:
    do (`caps`) so a UI can hide what is impossible instead of discovering it from a rejection.
 3. **Shared lobby state is metadata, not messages.** Ready flags, rules and character picks go in
    `setRoomData` / `setSelfData`. Steam replicates lobby data to joiners for free and reports
-   changes; rebuilding that over messages means writing a replication protocol *and* getting a
+   changes; rebuilding that over messages means writing a replication protocol _and_ getting a
    different one on every adapter.
 
 ---
 
 ## API
 
-| | |
-| --- | --- |
-| **identity** | `init()` → `SelfInfo`, `self`, `dispose()` |
-| **rooms** | `listRooms(filters)` · `getRoomDetail` · `createRoom({ password? })` · `joinRoom(id, { password? })` · `leaveRoom` · live `room` |
-| **shared state** | `setRoomData` (host) · `setSelfData` · `setJoinable` (host) |
-| **admin** | `kick(id, reason?, { ban? })` (host) · `transferHost` (host) |
-| **messaging** | `send(to, channel, bytes, 'reliable' \| 'unreliable')` · `invite()` |
-| **events** | `message` · `memberJoin` · `memberLeave` · `roomDataChanged` · `memberDataChanged` · `hostChanged` · `peerState` · `roomClosed` · `error` |
+|                  |                                                                                                                                           |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| **identity**     | `init()` → `SelfInfo`, `self`, `dispose()`                                                                                                |
+| **rooms**        | `listRooms(filters)` · `getRoomDetail` · `createRoom({ password? })` · `joinRoom(id, { password? })` · `leaveRoom` · live `room`          |
+| **shared state** | `setRoomData` (host) · `setSelfData` · `setJoinable` (host)                                                                               |
+| **admin**        | `kick(id, reason?, { ban? })` (host) · `transferHost` (host)                                                                              |
+| **messaging**    | `send(to, channel, bytes, 'reliable' \| 'unreliable')` · `invite()`                                                                       |
+| **events**       | `message` · `memberJoin` · `memberLeave` · `roomDataChanged` · `memberDataChanged` · `hostChanged` · `peerState` · `roomClosed` · `error` |
 
 ### Channels
 
 A reliable stream head-of-line blocks: one lost packet stalls everything queued behind it. Never
 share a queue between per-frame input and everything else, or a single drop freezes every player.
 
-| `Ch` | for | mode |
-| --- | --- | --- |
-| `Ch.input` (0) | per-frame input | unreliable, tiny, never retransmitted — the next packet carries it again |
-| `Ch.control` (1) | match start, parameter changes, disconnect rulings, state hashes | reliable |
-| `Ch.bulk` (2) | chat, large payloads | reliable — kept off `control` so a big send cannot delay a barrier |
+| `Ch`             | for                                                              | mode                                                                     |
+| ---------------- | ---------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| `Ch.input` (0)   | per-frame input                                                  | unreliable, tiny, never retransmitted — the next packet carries it again |
+| `Ch.control` (1) | match start, parameter changes, disconnect rulings, state hashes | reliable                                                                 |
+| `Ch.bulk` (2)    | chat, large payloads                                             | reliable — kept off `control` so a big send cannot delay a barrier       |
 
 ### Who gets in: passwords and bans
 
 Two capabilities say whether the transport itself guards the door, or leaves it to the game:
 
-| | `caps.passwords` | `caps.bans` |
-| --- | --- | --- |
-| what | `createRoom({ password })` is kept by the transport; `joinRoom(id, { password })` is checked there | `kick(id, reason, { ban: true })` refuses that identity's later joins for the life of the room |
-| refusal | `wrong_password` (also for none given) | `banned` |
-| others see | `RoomBrief.locked` / `RoomDetail.locked`, never the password | nothing — there is no list to read, edit or lift |
-| server · loopback | ✓ | ✓ (identity = the client's `identityToken`, else its connection) |
-| Steam | ✗ — refuse a password, keep your own (world-readable) in room data | ✗ — a steamId is stable; keep your own list and re-kick |
+|                   | `caps.passwords`                                                                                   | `caps.bans`                                                                                    |
+| ----------------- | -------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| what              | `createRoom({ password })` is kept by the transport; `joinRoom(id, { password })` is checked there | `kick(id, reason, { ban: true })` refuses that identity's later joins for the life of the room |
+| refusal           | `wrong_password` (also for none given)                                                             | `banned`                                                                                       |
+| others see        | `RoomBrief.locked` / `RoomDetail.locked`, never the password                                       | nothing — there is no list to read, edit or lift                                               |
+| server · loopback | ✓                                                                                                  | ✓ (identity = the client's `identityToken`, else its connection)                               |
+| Steam             | ✗ — refuse a password, keep your own (world-readable) in room data                                 | ✗ — a steamId is stable; keep your own list and re-kick                                        |
 
 A ban on the WebSocket server is keyed on `WsLobbyOpts.identityToken` — a random string the app
 generates once and keeps. It survives reconnecting and restarting; it does not survive a client
 that throws its token away, and it cannot: the server's only alternative is the remote address,
 which would ban everyone behind the same NAT or proxy. The password is held in the server's memory
-as given (hashing it there protects against nothing — whoever can read that memory *is* the
+as given (hashing it there protects against nothing — whoever can read that memory _is_ the
 server), compared without an early exit, and never sent to anyone, members included. It travels
 as typed, so over plain `ws://` it is as private as the network; and guesses are not rate-limited.
 
@@ -109,12 +112,12 @@ Impairment is per **directed** link, because the interesting failures are asymme
 uplink is a different problem from being far away. The two modes take deliberately different
 paths:
 
-| | `unreliable` (UDP) | `reliable` (TCP) |
-| --- | --- | --- |
-| drop | yes | **never** — modelled as a retransmit delay |
-| reorder | yes | **never** — arrival times clamped monotonic |
-| duplicate | yes | never |
-| latency / jitter | yes (jitter is a random walk, so consecutive packets correlate like real ones) | yes |
+|                  | `unreliable` (UDP)                                                             | `reliable` (TCP)                            |
+| ---------------- | ------------------------------------------------------------------------------ | ------------------------------------------- |
+| drop             | yes                                                                            | **never** — modelled as a retransmit delay  |
+| reorder          | yes                                                                            | **never** — arrival times clamped monotonic |
+| duplicate        | yes                                                                            | never                                       |
+| latency / jitter | yes (jitter is a random walk, so consecutive packets correlate like real ones) | yes                                         |
 
 Presets: `perfect` · `lan` · `good` · `bad` · `awful`.
 
@@ -134,7 +137,7 @@ const clock = new VirtualClock({ auto: false });
 const hub = new LoopbackHub({ clock });
 // ...nothing resolves until:
 clock.advance(16); // one frame
-clock.runAll();    // or drain everything
+clock.runAll(); // or drain everything
 ```
 
 ---
@@ -150,9 +153,9 @@ const lobby = new WsLobby('wss://relay.example.com', {
 });
 ```
 
-| | carried by |
-| --- | --- |
-| `reliable` | always the WebSocket — ordered, never lost, head-of-line blocks |
+|              | carried by                                                                         |
+| ------------ | ---------------------------------------------------------------------------------- |
+| `reliable`   | always the WebSocket — ordered, never lost, head-of-line blocks                    |
 | `unreliable` | an `RTCDataChannel` **to the peers that have one**, the WebSocket to everyone else |
 
 The signalling travels over the same socket, so there is no second server to run and no second
@@ -172,17 +175,17 @@ resolves to the same observable thing: the link goes to `'none'`, the next `unre
 the socket, and nobody is told. Attempts have a deadline (8 s by default) because ICE will sit in
 `checking` for far longer than a match can wait.
 
-`caps.unreliable` is true the moment `rtc` is *asked for*, not when a channel opens. `caps` is read
+`caps.unreliable` is true the moment `rtc` is _asked for_, not when a channel opens. `caps` is read
 once, to size things like a redundant-input budget, and a link can be direct then and relayed a
 minute later. Over-budgeting costs a little bandwidth; under-budgeting drops inputs. Only one of
 those is recoverable.
 
-`caps.topology` stays `'relay'`, for the same reason in the other direction: a *partial* mesh must
+`caps.topology` stays `'relay'`, for the same reason in the other direction: a _partial_ mesh must
 not describe itself as a mesh, or the one optimisation that reads it — having a peer forward
 another peer's packet — becomes a detour for every relayed pair.
 
 For a diagnostics overlay, `lobby.linkOf(peerId)` and `lobby.onLink(cb)` report the current lane
-per peer. Deliberately outside `INetLobby`: Steam cannot answer this, and nothing may *behave*
+per peer. Deliberately outside `INetLobby`: Steam cannot answer this, and nothing may _behave_
 differently based on it.
 
 ---
@@ -218,7 +221,47 @@ const server = await createNetlobbyServer({ port: 0, honest: true, control: fals
 
 > **On hosting the relay itself:** it needs a long-lived WebSocket, so a serverless platform whose
 > functions are request-scoped (Vercel's included) cannot run it. Anything that gives you a
-> persistent process — a VM, Fly, Render, Railway — or Cloudflare's Durable Objects can.
+> persistent process — a VM, Fly, Render, Railway — or Cloudflare's Durable Objects can. A game
+> that has only such a platform uses `P2pLobby`, below, which needs no relay at all.
+
+---
+
+## No server at all: `P2pLobby`
+
+A browser cannot listen on a socket, so it cannot be the server above. It can still be the room:
+**the host's page runs the hub**, and every other player holds a WebRTC data channel to it.
+
+```ts
+import { P2pLobby } from 'netlobby';
+import { SignalClient } from 'netsignal';
+
+const lobby = new P2pLobby({
+	name: 'ann',
+	rendezvous: new SignalClient('https://your-signal.vercel.app', 'your.game.id'),
+	iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
+});
+await lobby.init();
+await lobby.createRoom({ name: 'den', maxMembers: 4 }); // this page is now the room server
+// elsewhere: (await lobby.listRooms()) → lobby.joinRoom(id)
+```
+
+The one thing two browsers cannot do unaided is find each other, so there is still a
+**rendezvous**: a place to list the room and to pass one offer and one answer. It holds no
+connection and carries no game traffic, which is why plain HTTP on a serverless platform is
+enough. `Rendezvous` is an interface; [`netsignal`](https://github.com/Hocti/netsignal) is the
+implementation, and its `SignalClient` fits it as it is.
+
+Inside the room nothing is new. The hub is `ServerHub`, the players are `WsLobby` clients whose
+socket happens to be a data channel (`WsLobbyOpts.socket`), so room rules, passwords, bans, member
+data and the fast lane between players are the code the relay runs. What does differ:
+
+|                                              | relay server                        | `P2pLobby`                                         |
+| -------------------------------------------- | ----------------------------------- | -------------------------------------------------- |
+| the host leaves                              | the room migrates to another member | the room closes (`roomClosed`, `hostClosed`)       |
+| `transferHost`                               | ✓                                   | ✗ — the host's machine is the room                 |
+| two players with no direct path              | relayed by the server               | relayed by the host                                |
+| a player with no direct path **to the host** | n/a                                 | cannot join (`peer_unreachable`); there is no TURN |
+| listing                                      | the server's own                    | the rendezvous', refreshed as the room changes     |
 
 ---
 
@@ -252,10 +295,10 @@ netcode take its reliable-only path for real.
 
 ### Two runtimes, two socket paths
 
-| | WebSocket | why |
-| --- | --- | --- |
-| node | hand-rolled RFC 6455 in `server/wsframe.ts` | keeps the dependency count at zero |
-| bun | bun's native server (`server/bunws.ts`) | bun's `node:http` does not flush raw writes on an upgraded socket, so the hand-rolled path completes the handshake and then goes nowhere |
+|      | WebSocket                                   | why                                                                                                                                      |
+| ---- | ------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| node | hand-rolled RFC 6455 in `server/wsframe.ts` | keeps the dependency count at zero                                                                                                       |
+| bun  | bun's native server (`server/bunws.ts`)     | bun's `node:http` does not flush raw writes on an upgraded socket, so the hand-rolled path completes the handshake and then goes nowhere |
 
 Everything above the socket — rooms, relay, impairment — is one shared implementation, and
 `RoomDirectory` is shared with the in-process adapter too. Only the bottom inch differs.
@@ -278,10 +321,16 @@ Adding an adapter means writing ten lines of `Harness`:
 
 ```ts
 runConformance(() => ({
-  name: 'my-transport',
-  async make(n) { /* n connected, init()ed lobbies */ },
-  async settle() { /* wait until nothing is in flight */ },
-  teardown() { /* ... */ },
+	name: 'my-transport',
+	async make(n) {
+		/* n connected, init()ed lobbies */
+	},
+	async settle() {
+		/* wait until nothing is in flight */
+	},
+	teardown() {
+		/* ... */
+	},
 }));
 ```
 
@@ -300,16 +349,16 @@ against it.
 
 ## Status
 
-| | |
-| --- | --- |
-| interface, types, capabilities | done |
-| loopback adapter + impairment + virtual clock | done |
-| WebSocket dev server + control page (node & bun) | done |
-| conformance suite | done — 150 tests in all, the suite run against **six** worlds |
-| WebRTC fast lane + automatic relay fallback | done — `new WsLobby(url, { rtc: {} })` |
-| embeddable server (`netlobby/server`) | done |
-| browser demo page | next |
-| Steam adapter | lives in the consuming repo — it must share one `steamworks-ffi-node` instance with the rest of the app |
+|                                                  |                                                                                                         |
+| ------------------------------------------------ | ------------------------------------------------------------------------------------------------------- |
+| interface, types, capabilities                   | done                                                                                                    |
+| loopback adapter + impairment + virtual clock    | done                                                                                                    |
+| WebSocket dev server + control page (node & bun) | done                                                                                                    |
+| conformance suite                                | done — 150 tests in all, the suite run against **six** worlds                                           |
+| WebRTC fast lane + automatic relay fallback      | done — `new WsLobby(url, { rtc: {} })`                                                                  |
+| embeddable server (`netlobby/server`)            | done                                                                                                    |
+| browser demo page                                | next                                                                                                    |
+| Steam adapter                                    | lives in the consuming repo — it must share one `steamworks-ffi-node` instance with the rest of the app |
 
 ## Scripts
 

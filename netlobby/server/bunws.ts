@@ -1,4 +1,4 @@
-import type { WsHandlers, WsLike } from './conn.ts';
+import type { WsHandlers, WsLike } from '../src/hub/conn.ts';
 
 /**
  * {@link WsLike} over bun's native WebSocket server. Bun handles the handshake and framing, so

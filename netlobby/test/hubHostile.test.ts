@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ServerHub } from '../server/hub';
-import type { WsHandlers, WsLike } from '../server/conn';
+import { ServerHub } from '../src/hub/hub';
+import type { WsHandlers, WsLike } from '../src/hub/conn';
 import { PROTOCOL_VERSION } from '../src/ws/protocol';
 
 /** A socket that records what the hub sends and lets the test speak as the client. */

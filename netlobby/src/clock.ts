@@ -22,10 +22,18 @@ export class RealClock implements Clock {
 
 	at(delayMs: number, fn: Task): void {
 		if (this.stopped) return;
+		// No timer for "now": a browser slows a hidden page's timers to one a second, and a hub
+		// running in such a page would hold every packet it relays for that long.
+		if (delayMs <= 0) {
+			queueMicrotask(() => {
+				if (!this.stopped) fn();
+			});
+			return;
+		}
 		const t = setTimeout(() => {
 			this.timers.delete(t);
 			fn();
-		}, Math.max(0, delayMs));
+		}, delayMs);
 		this.timers.add(t);
 	}
 
@@ -104,7 +112,8 @@ export class VirtualClock implements Clock {
 	runAll(maxSteps = 100_000): void {
 		let n = 0;
 		while (this.q.length > 0) {
-			if (++n > maxSteps) throw new Error(`VirtualClock.runAll exceeded ${maxSteps} steps — a task is rescheduling itself`);
+			if (++n > maxSteps)
+				throw new Error(`VirtualClock.runAll exceeded ${maxSteps} steps — a task is rescheduling itself`);
 			this.step();
 		}
 	}

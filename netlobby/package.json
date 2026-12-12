@@ -59,6 +59,7 @@
 		"@mono/configs": "workspace:*",
 		"@types/node": "latest",
 		"happy-dom": "^20.11.1",
+		"netsignal": "workspace:*",
 		"typescript": "latest",
 		"vite": "latest",
 		"vitest": "^4.1.10"
