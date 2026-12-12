@@ -9,11 +9,12 @@ and the deployment; this file is what will bite you.
 src/types.ts        RoomInfo, Offer, Answer, SignalPolicy, SignalError
 src/protocol.ts     routes, request/response shapes, all input validation
 src/rendezvous.ts   the rules: ownership, expiry, mailbox limits. No I/O but the store.
-src/store.ts        SignalStore + MemoryStore + RedisStore (+ upstashCall)
+src/store.ts        SignalStore + MemoryStore + RedisStore (+ upstashCall) + PostgresStore (+ neonHttpCall)
 src/client.ts       SignalClient (list / host / join) and Hosting (heartbeat + offer collection)
 server/router.ts    one request → one reply, no runtime attached. Every deployment wraps THIS.
 server/create.ts    node:http        server/main.ts   the CLI
-api/index.ts        the serverless handler (GET / POST / OPTIONS exports)
+api/index.ts        the serverless handler (GET / POST / OPTIONS exports); picks Redis, else Postgres
+scripts/migrate-postgres.ts   makes PostgresStore's tables (`pnpm migrate:postgres`)
 scripts/vercel-output.mjs   bundles api/index.ts into dist/vercel/ for `vercel deploy`
 test/store.test.ts  ONE conformance suite, run against every store
 ```
@@ -34,12 +35,15 @@ test/store.test.ts  ONE conformance suite, run against every store
 
 ## Rules
 
-- **Zero runtime dependencies.** Validation is hand-rolled; the Redis client is one `fetch`.
+- **Zero runtime dependencies.** Validation is hand-rolled; the Redis client and the Postgres
+  client (Neon's HTTP SQL endpoint) are one `fetch` each.
 - **The server learns nothing about the game.** `data` is an opaque string map. No members, no
   passwords: a locked room is a flag, and the host checks the password itself.
 - **Nothing is relayed.** The day a route forwards game traffic, this has become a different
   service with a different bill.
-- **Add a store → run it through `conformance()`** in `test/store.test.ts`.
+- **Add a store → run it through `conformance()`** in `test/store.test.ts`. Postgres runs only
+  with `NETSIGNAL_TEST_DATABASE_URL` set (a Neon branch); each case makes and drops its own tables.
+- **Postgres expiry is the rendezvous' clock, passed as a parameter** — never SQL `now()` (trap 3).
 
 ## Commands
 

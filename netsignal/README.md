@@ -53,10 +53,17 @@ node server/main.ts --port 9100            # one process; rooms live in memory
 
 ### Vercel
 
-Serverless functions share no memory between requests, so a deployment needs a shared store:
-an Upstash Redis database (Vercel dashboard → Storage → Upstash → Redis, connected to the
-project). It supplies `KV_REST_API_URL` and `KV_REST_API_TOKEN`; `UPSTASH_REDIS_REST_URL` and
-`UPSTASH_REDIS_REST_TOKEN` are read too. Without them every call but `/api/health` answers 503.
+Serverless functions share no memory between requests, so a deployment needs a shared store —
+one of:
+
+- **Postgres on Neon.** Set `DATABASE_URL` on the project to the database's connection string,
+  and make the tables once: `DATABASE_URL=… pnpm migrate:postgres`. The store speaks Neon's HTTP
+  SQL endpoint with one `fetch` per call, so it needs no driver.
+- **Redis on Upstash** (Vercel dashboard → Storage → Upstash → Redis, connected to the project).
+  It supplies `KV_REST_API_URL` and `KV_REST_API_TOKEN`; `UPSTASH_REDIS_REST_URL` and
+  `UPSTASH_REDIS_REST_TOKEN` are read too. Redis wins when both are set.
+
+Without either, every call but `/api/health` answers 503.
 
 ```bash
 pnpm run deploy      # builds dist/vercel/ and deploys it to the Vercel project `netsignal`

@@ -228,3 +228,162 @@ export function upstashCall(url: string, token: string, fetchFn: typeof fetch = 
 		return ((await res.json()) as { result?: unknown }).result ?? null;
 	};
 }
+
+/**
+ * One SQL statement with `$1…` parameters, answering its rows as arrays of text (null for NULL).
+ * Declared here so the package needs no Postgres driver: `neonHttpCall` is one `fetch`.
+ */
+export type SqlCall = (query: string, params: readonly (string | number)[]) => Promise<(string | null)[][]>;
+
+/** The tables `PostgresStore` reads, one statement each. Run once per database (`migratePostgres`). */
+export function postgresSchema(prefix = 'netsignal_'): string[] {
+	const p = checkedPrefix(prefix);
+	return [
+		`CREATE TABLE IF NOT EXISTS ${p}rooms (id text PRIMARY KEY, game text NOT NULL, body text NOT NULL, expires bigint NOT NULL)`,
+		`CREATE INDEX IF NOT EXISTS ${p}rooms_game ON ${p}rooms (game, expires)`,
+		`CREATE TABLE IF NOT EXISTS ${p}offers (seq bigserial PRIMARY KEY, room text NOT NULL, body text NOT NULL, expires bigint NOT NULL)`,
+		`CREATE INDEX IF NOT EXISTS ${p}offers_room ON ${p}offers (room, seq)`,
+		`CREATE TABLE IF NOT EXISTS ${p}answers (room text NOT NULL, offer text NOT NULL, body text NOT NULL, expires bigint NOT NULL, PRIMARY KEY (room, offer))`,
+	];
+}
+
+export async function migratePostgres(sql: SqlCall, prefix = 'netsignal_'): Promise<void> {
+	for (const statement of postgresSchema(prefix)) await sql(statement, []);
+}
+
+function checkedPrefix(prefix: string): string {
+	if (!/^[a-z_][a-z0-9_]*$/.test(prefix))
+		throw new Error(`table prefix "${prefix}" must be lower-case letters, digits and _`);
+	return prefix;
+}
+
+/**
+ * Rooms, mailbox offers and answers as rows stamped with the rendezvous' own expiry. Every read
+ * filters on it; writes sweep what has expired as they go, since nothing else ever would. Each
+ * method is one statement — one round trip.
+ */
+export class PostgresStore implements SignalStore {
+	readonly shared = true;
+	private readonly sql: SqlCall;
+	private readonly now: () => number;
+	private readonly rooms: string;
+	private readonly offers: string;
+	private readonly answers: string;
+
+	constructor(sql: SqlCall, opts: { prefix?: string; now?: () => number } = {}) {
+		this.sql = sql;
+		this.now = opts.now ?? Date.now;
+		const p = checkedPrefix(opts.prefix ?? 'netsignal_');
+		this.rooms = `${p}rooms`;
+		this.offers = `${p}offers`;
+		this.answers = `${p}answers`;
+	}
+
+	async putRoom(room: StoredRoom): Promise<void> {
+		await this.sql(
+			`WITH swept AS (DELETE FROM ${this.rooms} WHERE expires <= $5 AND id <> $1),
+			stale AS (DELETE FROM ${this.offers} WHERE expires <= $5)
+			INSERT INTO ${this.rooms} (id, game, body, expires) VALUES ($1, $2, $3, $4)
+			ON CONFLICT (id) DO UPDATE SET game = EXCLUDED.game, body = EXCLUDED.body, expires = EXCLUDED.expires`,
+			[room.id, room.game, JSON.stringify(room), room.expires, this.now()]
+		);
+	}
+
+	async getRoom(id: RoomId): Promise<StoredRoom | null> {
+		const rows = await this.sql(`SELECT body FROM ${this.rooms} WHERE id = $1 AND expires > $2`, [id, this.now()]);
+		return parse<StoredRoom>(rows[0]?.[0]);
+	}
+
+	async listRooms(game: GameId): Promise<StoredRoom[]> {
+		const rows = await this.sql(`SELECT body FROM ${this.rooms} WHERE game = $1 AND expires > $2`, [
+			game,
+			this.now(),
+		]);
+		return rows.flatMap((row) => parse<StoredRoom>(row[0]) ?? []);
+	}
+
+	async countRooms(game: GameId): Promise<number> {
+		const rows = await this.sql(`SELECT count(*) FROM ${this.rooms} WHERE game = $1 AND expires > $2`, [
+			game,
+			this.now(),
+		]);
+		return Number(rows[0]?.[0]) || 0;
+	}
+
+	async dropRoom(_game: GameId, id: RoomId): Promise<void> {
+		await this.sql(
+			`WITH box AS (DELETE FROM ${this.offers} WHERE room = $1) DELETE FROM ${this.rooms} WHERE id = $1`,
+			[id]
+		);
+	}
+
+	async pushOffer(room: RoomId, offer: QueuedOffer, ttlMs: number): Promise<number> {
+		const now = this.now();
+		const rows = await this.sql(
+			`WITH gone AS (DELETE FROM ${this.offers} WHERE room = $1 AND expires <= $3),
+			kept AS (UPDATE ${this.offers} SET expires = $4 WHERE room = $1 AND expires > $3 RETURNING 1),
+			added AS (INSERT INTO ${this.offers} (room, body, expires) VALUES ($1, $2, $4))
+			SELECT count(*) + 1 FROM kept`,
+			[room, JSON.stringify(offer), now, now + ttlMs]
+		);
+		return Number(rows[0]?.[0]) || 1;
+	}
+
+	async popNewestOffer(room: RoomId): Promise<void> {
+		await this.sql(`DELETE FROM ${this.offers} WHERE seq = (SELECT max(seq) FROM ${this.offers} WHERE room = $1)`, [
+			room,
+		]);
+	}
+
+	async takeOffers(room: RoomId, max: number): Promise<QueuedOffer[]> {
+		const rows = await this.sql(
+			`DELETE FROM ${this.offers} WHERE seq IN (
+				SELECT seq FROM ${this.offers} WHERE room = $1 AND expires > $2 ORDER BY seq LIMIT $3 FOR UPDATE SKIP LOCKED
+			) RETURNING seq, body`,
+			[room, this.now(), max]
+		);
+		return rows.sort((a, b) => Number(a[0]) - Number(b[0])).flatMap((row) => parse<QueuedOffer>(row[1]) ?? []);
+	}
+
+	async putAnswer(room: RoomId, offer: string, answer: Answer, ttlMs: number): Promise<void> {
+		const now = this.now();
+		await this.sql(
+			`WITH swept AS (DELETE FROM ${this.answers} WHERE expires <= $4 AND NOT (room = $1 AND offer = $2))
+			INSERT INTO ${this.answers} (room, offer, body, expires) VALUES ($1, $2, $3, $5)
+			ON CONFLICT (room, offer) DO UPDATE SET body = EXCLUDED.body, expires = EXCLUDED.expires`,
+			[room, offer, JSON.stringify(answer), now, now + ttlMs]
+		);
+	}
+
+	async takeAnswer(room: RoomId, offer: string): Promise<Answer | null> {
+		const rows = await this.sql(
+			`DELETE FROM ${this.answers} WHERE room = $1 AND offer = $2 RETURNING body, expires`,
+			[room, offer]
+		);
+		const row = rows[0];
+		return row && Number(row[1]) > this.now() ? parse<Answer>(row[0]) : null;
+	}
+}
+
+/**
+ * A {@link SqlCall} over Neon's HTTP SQL endpoint: one POST per statement, no driver. The
+ * connection string is a database URL from the Neon console or `neon connection-string`.
+ */
+export function neonHttpCall(connectionString: string, fetchFn: typeof fetch = fetch): SqlCall {
+	const endpoint = `https://${new URL(connectionString).hostname.replace(/^[^.]+\./, 'api.')}/sql`;
+	return async (query, params) => {
+		const res = await fetchFn(endpoint, {
+			method: 'POST',
+			headers: {
+				'content-type': 'application/json',
+				'Neon-Connection-String': connectionString,
+				'Neon-Raw-Text-Output': 'true',
+				'Neon-Array-Mode': 'true',
+			},
+			body: JSON.stringify({ query, params }),
+		});
+		const reply = (await res.json().catch(() => ({}))) as { rows?: (string | null)[][]; message?: string };
+		if (!res.ok) throw new Error(`postgres ${res.status}${reply.message ? `: ${reply.message}` : ''}`);
+		return reply.rows ?? [];
+	};
+}
