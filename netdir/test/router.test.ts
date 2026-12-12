@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { clientAddress, makeRouter } from '../server/router.ts';
+import { clientAddress, makeRouter, MAX_BODY_BYTES } from '../server/router.ts';
 import { ROUTES } from '../src/protocol.ts';
 
 const announce = {
@@ -55,6 +55,30 @@ describe('router', () => {
 		}))!;
 		expect(res.status).toBe(400);
 		expect(res.error.message).toContain('port');
+	});
+
+	// The limits live in the router so that every entry point — node, bun, serverless — has them.
+	it('refuses a body larger than any announcement could be', async () => {
+		const route = makeRouter();
+		const reply = (await route({
+			method: 'POST',
+			url: `${ROUTES.announce}?v=1`,
+			body: JSON.stringify({ ...announce, name: 'x'.repeat(MAX_BODY_BYTES) }),
+			remote: '203.0.113.7',
+		}))!;
+		expect(reply.status).toBe(413);
+		expect(JSON.parse(reply.body).error.code).toBe('too_large');
+	});
+
+	it('limits one address, and only that address', async () => {
+		const route = makeRouter({ requestsPerMinute: 3 });
+		const list = (remote: string) =>
+			call<{ error?: { code: string } }>(route, 'GET', `${ROUTES.rooms}?v=1&game=game-a`, undefined, remote);
+		for (let i = 0; i < 3; i++) expect((await list('203.0.113.7'))!.status).toBe(200);
+		const refused = (await list('203.0.113.7'))!;
+		expect(refused.status).toBe(429);
+		expect(refused.error!.code).toBe('rate_limited');
+		expect((await list('203.0.113.8'))!.status).toBe(200);
 	});
 
 	it('turns a non-JSON body into a 400 rather than a crash', async () => {

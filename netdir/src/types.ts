@@ -141,4 +141,8 @@ export type DirErrorCode =
 	/** The control API is switched off on this deployment. */
 	| 'disabled'
 	/** The client speaks a protocol version this directory does not. */
-	| 'unsupported';
+	| 'unsupported'
+	/** The request body is larger than any announcement could be. */
+	| 'too_large'
+	/** This address has sent more requests than the directory allows it in a minute. */
+	| 'rate_limited';

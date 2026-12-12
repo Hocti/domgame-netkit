@@ -1,7 +1,7 @@
 import { createServer, type IncomingMessage } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { extname, join, normalize } from 'node:path';
-import { clientAddress, makeRouter, type DirRouter, type RouterOpts } from './router.ts';
+import { clientAddress, makeRouter, MAX_BODY_BYTES, type DirRouter, type RouterOpts } from './router.ts';
 
 /**
  * The room directory as a **library**, not a command.
@@ -138,9 +138,9 @@ async function readBody(req: IncomingMessage): Promise<string> {
 	let size = 0;
 	for await (const c of req) {
 		size += (c as Buffer).length;
-		// An announcement is a few hundred bytes. Anything past this is not one, and reading it to
-		// the end first would be the cheapest denial of service anyone ever wrote.
-		if (size > 64 * 1024) throw new Error('body too large');
+		// The router refuses a body this large; stopping here means it is never read to the end
+		// first, which would be the cheapest denial of service anyone ever wrote.
+		if (size > MAX_BODY_BYTES) throw new Error(`a request body may not exceed ${MAX_BODY_BYTES} bytes`);
 		chunks.push(c as Buffer);
 	}
 	return Buffer.concat(chunks).toString('utf8');

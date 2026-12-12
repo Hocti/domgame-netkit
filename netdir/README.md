@@ -161,6 +161,11 @@ bun server/main.ts                                    # same thing on bun
 getting any** — it is a debugging tool, so anything reachable from outside a trusted network simply
 does not have one, rather than having one behind a flag somebody can flip.
 
+Two limits live in the router, so every entry point has them: a request body over 64 KB is
+refused (`too_large`, 413), and one client address may make 240 API requests a minute
+(`rate_limited`, 429; `requestsPerMinute` on `makeRouter`, `0` to switch off). The client gives up
+on a request after `REQUEST_TIMEOUT_MS` (8 s; `timeoutMs` per call) and says so.
+
 `--trust-proxy` reads the client address from `x-forwarded-for`. That header is client-supplied, so
 turning it on where nothing in front overwrites it lets anyone list a room at any address they
 like. On a directly-exposed server, leave it off.

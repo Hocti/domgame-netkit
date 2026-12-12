@@ -7,7 +7,16 @@
  *
  * → README.md for what the directory is for and what it deliberately is not.
  */
-export { directoryBaseUrl, health, listRooms, RoomListing, type ListOpts } from './client.ts';
+export {
+	directoryBaseUrl,
+	health,
+	listRooms,
+	REQUEST_TIMEOUT_MS,
+	RoomListing,
+	type ListOpts,
+	type RequestOpts,
+	type RoomListingOpts,
+} from './client.ts';
 export { Registry, normaliseRemote, type RegistryOpts } from './registry.ts';
 export { KvStore, MemoryStore, type DirStore, type KvBackend } from './store.ts';
 export {

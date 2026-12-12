@@ -40,11 +40,24 @@ export function directoryBaseUrl(input: string): string | null {
 	}
 }
 
-export type ListOpts = {
-	game: GameId;
-	max?: number;
+/**
+ * How long one request may take before it is given up on. A directory answers in milliseconds;
+ * one that has not answered in this long is an address that swallows packets (a closed port
+ * behind a firewall that drops rather than refuses), and `fetch` alone would wait on it for
+ * minutes with the panel that asked still showing "busy".
+ */
+export const REQUEST_TIMEOUT_MS = 8000;
+
+export type RequestOpts = {
 	/** Abort the request — a room list screen that has been left must not hold a socket open. */
 	signal?: AbortSignal;
+	/** Override {@link REQUEST_TIMEOUT_MS}. */
+	timeoutMs?: number;
+};
+
+export type ListOpts = RequestOpts & {
+	game: GameId;
+	max?: number;
 };
 
 /**
@@ -58,12 +71,19 @@ export async function listRooms(base: string, opts: ListOpts): Promise<RoomsRes>
 	const url = `${base}${ROUTES.rooms}?v=${PROTOCOL_VERSION}&game=${encodeURIComponent(opts.game)}${
 		opts.max ? `&max=${opts.max}` : ''
 	}`;
-	return request<RoomsRes>(url, { method: 'GET', signal: opts.signal });
+	return request<RoomsRes>(url, { method: 'GET', signal: opts.signal, timeoutMs: opts.timeoutMs });
 }
 
-export async function health(base: string, signal?: AbortSignal): Promise<HealthRes> {
-	return request<HealthRes>(`${base}${ROUTES.health}?v=${PROTOCOL_VERSION}`, { method: 'GET', signal });
+export async function health(base: string, opts: RequestOpts = {}): Promise<HealthRes> {
+	return request<HealthRes>(`${base}${ROUTES.health}?v=${PROTOCOL_VERSION}`, { method: 'GET', ...opts });
 }
+
+export type RoomListingOpts = {
+	/** Handed every refresh failure after the first announce — see {@link RoomListing.refresh}. */
+	onError?: (err: Error) => void;
+	/** Override {@link REQUEST_TIMEOUT_MS} for this listing's requests. */
+	timeoutMs?: number;
+};
 
 /**
  * A live listing: announced once, refreshed on a timer, removed when you say so.
@@ -85,12 +105,16 @@ export class RoomListing {
 	private timer: ReturnType<typeof setInterval> | undefined;
 	private stopped = false;
 	private inFlight = false;
+	/** The announcement changed while a request was in flight, so that request is already stale. */
+	private dirty = false;
 	private readonly onError: ((err: Error) => void) | undefined;
+	private readonly timeoutMs: number | undefined;
 
-	constructor(base: string, announce: RoomAnnounce, onError?: (err: Error) => void) {
+	constructor(base: string, announce: RoomAnnounce, opts: RoomListingOpts = {}) {
 		this.base = base;
 		this.announce = announce;
-		this.onError = onError;
+		this.onError = opts.onError;
+		this.timeoutMs = opts.timeoutMs;
 	}
 
 	/**
@@ -126,6 +150,7 @@ export class RoomListing {
 	async update(patch: Partial<RoomAnnounce>): Promise<void> {
 		this.announce = { ...this.announce, ...patch };
 		if (this.stopped) return;
+		this.dirty = true;
 		await this.refresh();
 	}
 
@@ -139,7 +164,11 @@ export class RoomListing {
 		if (this.stopped || this.inFlight) return;
 		this.inFlight = true;
 		try {
-			await this.send();
+			// Again for as long as an update landed mid-request: the one in flight was built before it.
+			do {
+				this.dirty = false;
+				await this.send();
+			} while (this.dirty && !this.stopped);
 			this.lastError = null;
 		} catch (err) {
 			this.lastError = err instanceof Error ? err : new Error(String(err));
@@ -171,6 +200,7 @@ export class RoomListing {
 			await request(`${this.base}${ROUTES.drop}?v=${PROTOCOL_VERSION}`, {
 				method: 'POST',
 				body: JSON.stringify({ game: this.announce.game, id, secret: this.secret }),
+				timeoutMs: this.timeoutMs,
 			});
 		} catch {
 			/* the TTL is the backstop, and it is a short one */
@@ -181,6 +211,7 @@ export class RoomListing {
 		const res = await request<AnnounceRes>(`${this.base}${ROUTES.announce}?v=${PROTOCOL_VERSION}`, {
 			method: 'POST',
 			body: JSON.stringify({ ...this.announce, id: this.room?.id, secret: this.secret ?? undefined }),
+			timeoutMs: this.timeoutMs,
 		});
 		this.room = res.room;
 		this.secret = res.secret;
@@ -190,7 +221,7 @@ export class RoomListing {
 
 //plumbing========================================================================
 
-type Req = { method: 'GET' | 'POST'; body?: string; signal?: AbortSignal };
+type Req = RequestOpts & { method: 'GET' | 'POST'; body?: string };
 
 /**
  * One request, with the error shape unwrapped.
@@ -200,20 +231,32 @@ type Req = { method: 'GET' | 'POST'; body?: string; signal?: AbortSignal };
  * the difference between a player learning that their build is too old and a player filing a bug.
  */
 async function request<T>(url: string, req: Req): Promise<T> {
+	const timeoutMs = req.timeoutMs ?? REQUEST_TIMEOUT_MS;
+	const deadline = AbortSignal.timeout(timeoutMs);
 	let res: Response;
+	let text: string;
 	try {
 		res = await fetch(url, {
 			method: req.method,
 			body: req.body,
 			headers: req.body ? { 'content-type': 'application/json' } : undefined,
-			signal: req.signal,
+			signal: req.signal ? AbortSignal.any([req.signal, deadline]) : deadline,
 		});
+		// Inside the same deadline: a server that sends headers and then stalls is no more use.
+		text = await res.text();
 	} catch (err) {
+		if (deadline.aborted) {
+			throw new DirError(
+				'bad_request',
+				`the room directory at ${origin(url)} did not answer within ${Math.round(timeoutMs / 1000)} s — is the address right, and the port open?`,
+				0,
+				{ cause: err }
+			);
+		}
 		// A network-level failure has no status and no body; `fetch` is also deliberately vague
 		// about the cause, so this is the one place a generic sentence is the honest one.
 		throw new DirError('bad_request', `could not reach the room directory at ${origin(url)}`, 0, { cause: err });
 	}
-	const text = await res.text();
 	let parsed: unknown = null;
 	try {
 		parsed = text ? JSON.parse(text) : null;

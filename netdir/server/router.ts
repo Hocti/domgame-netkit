@@ -21,9 +21,30 @@ export function makeRouter(opts: RouterOpts = {}): DirRouter {
 	// reachable from outside a trusted network simply does not have one, rather than having one
 	// behind a flag somebody can flip. Same call netlobby's server makes, for the same reason.
 	const control = opts.control ?? false;
+	const perMinute = opts.requestsPerMinute ?? 240;
+	/** Requests this minute, by client address. Swept whenever the window turns over. */
+	const seen = new Map<string, number>();
+	let windowStart = Date.now();
 
 	const route: DirRouter = async (req) => {
 		const { pathname, query } = split(req.url);
+		if (pathname.startsWith('/api/')) {
+			// Here rather than in each entry point: a limit that only one runtime enforces is a
+			// limit a deployment loses by moving house.
+			if (req.body.length > MAX_BODY_BYTES)
+				return fail(new DirError('too_large', `a request body may not exceed ${MAX_BODY_BYTES} bytes`, 413));
+			const now = Date.now();
+			if (now - windowStart >= 60_000) {
+				seen.clear();
+				windowStart = now;
+			}
+			const count = (seen.get(req.remote) ?? 0) + 1;
+			seen.set(req.remote, count);
+			if (perMinute > 0 && count > perMinute)
+				return fail(
+					new DirError('rate_limited', 'too many requests from this address — try again in a minute', 429)
+				);
+		}
 
 		// The version is a query parameter rather than a header so that `curl` and a browser
 		// address bar can both send it, and so that a misconfigured proxy cannot strip it.
@@ -107,9 +128,23 @@ export type DirRequest = {
 
 export type Reply = { status: number; type: string; body: string };
 
+/**
+ * The largest request body the directory reads. An announcement is a few hundred bytes; anything
+ * past this is not one. A streaming entry point should stop reading at this size too, so that the
+ * refusal costs it nothing — `create.ts` does.
+ */
+export const MAX_BODY_BYTES = 64 * 1024;
+
 export type RouterOpts = RegistryOpts & {
 	/** Bring your own, when something outside also wants to read or administer it. */
 	registry?: Registry;
+	/**
+	 * How many API requests one client address may make in a minute. Default 240 — a host's
+	 * heartbeat is three, and a player refreshing the list every second is sixty. `0` switches the
+	 * limit off. Counted in this process's memory, so it holds on a long-lived server and is only
+	 * a courtesy on a request-scoped platform, where the platform's own limit is the real one.
+	 */
+	requestsPerMinute?: number;
 	/** Serve `/api/state` and, by extension, make the control page useful. Default **false**. */
 	control?: boolean;
 };

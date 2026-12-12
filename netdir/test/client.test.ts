@@ -107,7 +107,7 @@ describe('RoomListing', () => {
 		// room is unaffected, and the listing comes back on the next beat.
 		serve();
 		const seen: Error[] = [];
-		const listing = new RoomListing(BASE, announce, (e) => seen.push(e));
+		const listing = new RoomListing(BASE, announce, { onError: (e) => seen.push(e) });
 		await listing.start();
 
 		vi.stubGlobal('fetch', async () => {
@@ -128,6 +128,35 @@ describe('RoomListing', () => {
 			throw new TypeError('network down');
 		});
 		await expect(new RoomListing(BASE, announce).start()).rejects.toThrow(/could not reach/);
+	});
+
+	// A firewall that drops instead of refusing leaves `fetch` waiting for minutes, and the panel
+	// that asked showing "busy" for as long.
+	it('gives up on a directory that never answers, and says how long it waited', async () => {
+		vi.stubGlobal(
+			'fetch',
+			(_url: string, init?: { signal?: AbortSignal }) =>
+				new Promise((_resolve, reject) =>
+					init!.signal!.addEventListener('abort', () => reject(init!.signal!.reason))
+				)
+		);
+		await expect(listRooms(BASE, { game: 'game-a', timeoutMs: 30 })).rejects.toThrow(/did not answer within/);
+		await expect(new RoomListing(BASE, announce, { timeoutMs: 30 }).start()).rejects.toThrow(
+			/did not answer within/
+		);
+	});
+
+	it('sends an update that landed while a heartbeat was in flight, instead of waiting a beat', async () => {
+		const route = makeRouter();
+		const state = serve(route);
+		const listing = new RoomListing(BASE, announce);
+		await listing.start();
+		const heartbeat = listing.refresh();
+		await listing.update({ players: 3 });
+		await heartbeat;
+		expect((await listRooms(BASE, { game: 'game-a' })).rooms[0]!.players).toBe(3);
+		expect(state.calls).toBeGreaterThanOrEqual(3);
+		await listing.stop();
 	});
 
 	it('reports a URL that answers but is not a directory, rather than a parse error', async () => {
