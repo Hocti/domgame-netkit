@@ -16,6 +16,7 @@ server/create.ts    node:http        server/main.ts   the CLI
 api/index.ts        the serverless handler (GET / POST / OPTIONS exports); picks Redis, else Postgres
 scripts/migrate-postgres.ts   makes PostgresStore's tables (`pnpm migrate:postgres`)
 scripts/vercel-output.mjs   bundles api/index.ts into dist/vercel/ for `vercel deploy`
+scripts/deploy.mjs          deploys a copy of dist/vercel/ from outside git (Vercel blocks an unknown git author)
 test/store.test.ts  ONE conformance suite, run against every store
 ```
 
