@@ -109,8 +109,11 @@ export class ServerHub {
 
 	//connections===================================================================
 
-	/** Take over a freshly upgraded socket. The peer exists only once it says `hello`. */
-	attach(ws: WsLike, remote: string): void {
+	/**
+	 * Take over a freshly upgraded socket. The peer exists only once it says `hello`. `invited`: the
+	 * host handed this connection its way in, so the room's password is not asked for.
+	 */
+	attach(ws: WsLike, remote: string, opts: { invited?: boolean } = {}): void {
 		let id: PeerId | null = null;
 		const handleText = (s: string): void => {
 			const msg = decodeText<C2S>(s);
@@ -166,7 +169,7 @@ export class ServerHub {
 					lastSeen: now,
 					friends,
 				});
-				this.dir.addPeer(id, name, avatarUrl, token);
+				this.dir.addPeer(id, name, avatarUrl, token, opts.invited);
 				this.sendTo(ws, { t: 'welcome', v: PROTOCOL_VERSION, id, caps: this.caps });
 				return;
 			}

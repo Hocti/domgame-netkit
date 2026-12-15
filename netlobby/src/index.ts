@@ -15,10 +15,14 @@ export type { WsHandlers, WsLike } from './hub/conn';
 export type { LobbySocket } from './ws/lobby';
 export {
 	P2pLobby,
+	type InviteAnswer,
+	type OpenInvite,
 	type P2pLobbyOpts,
 	type Rendezvous,
 	type RendezvousAnswer,
 	type RendezvousOffer,
 	type RendezvousRoomInfo,
 } from './p2p/lobby';
+export { decodeInvite, inviteInLink, inviteLink, type Invite, type InviteReply } from './p2p/invite';
+export { probeTurn, turnIceServer, type TurnServer } from './rtc/turn';
 export { channelAsHubSocket, channelAsLobbySocket, socketPair } from './p2p/sockets';

@@ -255,13 +255,49 @@ Inside the room nothing is new. The hub is `ServerHub`, the players are `WsLobby
 socket happens to be a data channel (`WsLobbyOpts.socket`), so room rules, passwords, bans, member
 data and the fast lane between players are the code the relay runs. What does differ:
 
-|                                              | relay server                        | `P2pLobby`                                         |
-| -------------------------------------------- | ----------------------------------- | -------------------------------------------------- |
-| the host leaves                              | the room migrates to another member | the room closes (`roomClosed`, `hostClosed`)       |
-| `transferHost`                               | ✓                                   | ✗ — the host's machine is the room                 |
-| two players with no direct path              | relayed by the server               | relayed by the host                                |
-| a player with no direct path **to the host** | n/a                                 | cannot join (`peer_unreachable`); there is no TURN |
-| listing                                      | the server's own                    | the rendezvous', refreshed as the room changes     |
+|                                              | relay server                        | `P2pLobby`                                             |
+| -------------------------------------------- | ----------------------------------- | ------------------------------------------------------ |
+| the host leaves                              | the room migrates to another member | the room closes (`roomClosed`, `hostClosed`)           |
+| `transferHost`                               | ✓                                   | ✗ — the host's machine is the room                     |
+| two players with no direct path              | relayed by the server               | relayed by the host                                    |
+| a player with no direct path **to the host** | n/a                                 | cannot join (`peer_unreachable`) without a TURN server |
+| listing                                      | the server's own                    | the rendezvous', refreshed as the room changes         |
+
+### TURN
+
+Some networks (a symmetric NAT, some mobile carriers and offices) let no direct path through. A
+player there needs a TURN server, which relays the traffic; one of the two having it is enough.
+None ships here, so a game takes one from its player:
+
+```ts
+const relay = turnIceServer({ url: 'turn.example.com:3478', username, credential }); // null: not an address
+if (relay && (await probeTurn(relay))) save(relay); // true once it hands out an address
+new P2pLobby({ name, iceServers: () => [STUN, ...(saved ? [saved] : [])] }); // read for every connection
+```
+
+### No rendezvous either: invites
+
+Without `rendezvous` a room is listed nowhere, and the players carry the WebRTC handshake to each
+other in a chat app:
+
+```ts
+// host
+const lobby = new P2pLobby({ name: 'ann', game: 'your.game@1.2.0', iceServers });
+await lobby.init();
+await lobby.createRoom({ name: 'den', maxMembers: 4 });
+const { code } = await lobby.createInvite();
+send(inviteLink(location.href, code)); // https://…/#join=<code>, short enough for a QR code
+await lobby.acceptReply(replyFromGuest); // → { name }
+
+// guest: the page was opened on that link, or the code was pasted
+const { code, joined } = await lobby.answerInvite(inviteInLink(location.href) ?? pasted);
+send(code); // back to the host
+await joined; // in the room
+```
+
+**One invite admits one guest, and a reply always has to travel back.** WebRTC needs both
+machines' addresses before either can be reached; a link alone carries only the host's. Invites
+work beside a rendezvous too.
 
 ---
 
@@ -349,16 +385,16 @@ against it.
 
 ## Status
 
-|                                                  |                                                                                                         |
-| ------------------------------------------------ | ------------------------------------------------------------------------------------------------------- |
-| interface, types, capabilities                   | done                                                                                                    |
-| loopback adapter + impairment + virtual clock    | done                                                                                                    |
-| WebSocket dev server + control page (node & bun) | done                                                                                                    |
-| conformance suite                                | done — 150 tests in all, the suite run against **six** worlds                                           |
-| WebRTC fast lane + automatic relay fallback      | done — `new WsLobby(url, { rtc: {} })`                                                                  |
-| embeddable server (`@domgame-netkit/netlobby/server`)            | done                                                                                                    |
-| browser demo page                                | next                                                                                                    |
-| Steam adapter                                    | lives in the consuming repo — it must share one `steamworks-ffi-node` instance with the rest of the app |
+|                                                       |                                                                                                         |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| interface, types, capabilities                        | done                                                                                                    |
+| loopback adapter + impairment + virtual clock         | done                                                                                                    |
+| WebSocket dev server + control page (node & bun)      | done                                                                                                    |
+| conformance suite                                     | done — 150 tests in all, the suite run against **six** worlds                                           |
+| WebRTC fast lane + automatic relay fallback           | done — `new WsLobby(url, { rtc: {} })`                                                                  |
+| embeddable server (`@domgame-netkit/netlobby/server`) | done                                                                                                    |
+| browser demo page                                     | next                                                                                                    |
+| Steam adapter                                         | lives in the consuming repo — it must share one `steamworks-ffi-node` instance with the rest of the app |
 
 ## Scripts
 

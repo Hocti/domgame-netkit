@@ -43,12 +43,15 @@ export class RoomDirectory {
 	 * `identity` is who this peer *is* for a ban, as opposed to which connection it arrived on —
 	 * see `NetCaps.bans`. Absent means the connection is all there is to go on, and a ban
 	 * against it lasts exactly as long as the connection does.
+	 *
+	 * `invited` is the host's own word that this connection may come in: it is not asked for the
+	 * room's password.
 	 */
-	addPeer(id: PeerId, name: string, avatarUrl?: string, identity?: string): void {
+	addPeer(id: PeerId, name: string, avatarUrl?: string, identity?: string, invited = false): void {
 		// Namespaced, so a client cannot present another connection's id as its token and have a
 		// ban against that connection land on itself, or the other way round.
 		const banKey = identity ? `k:${identity}` : `c:${id}`;
-		this.peers.set(id, { id, name, avatarUrl, banKey, roomId: null, data: {} });
+		this.peers.set(id, { id, name, avatarUrl, banKey, invited, roomId: null, data: {} });
 	}
 
 	/** Leave whatever room they were in, then forget them entirely. */
@@ -150,7 +153,11 @@ export class RoomDirectory {
 		// Last, so `wrong_password` means exactly "everything else is fine — try another password",
 		// which is what a caller re-prompting on it needs it to mean. The message is fixed text:
 		// it reaches the joiner's log, and must not echo what they typed.
-		if (room.password !== undefined && !sameSecret(typeof password === 'string' ? password : '', room.password)) {
+		if (
+			room.password !== undefined &&
+			!p.invited &&
+			!sameSecret(typeof password === 'string' ? password : '', room.password)
+		) {
 			throw new NetError('wrong_password', 'wrong password');
 		}
 
@@ -346,6 +353,8 @@ type DirPeer = {
 	avatarUrl?: string;
 	/** What a ban against this peer records — see {@link RoomDirectory.addPeer}. */
 	banKey: string;
+	/** Let in by the host itself: no password is asked of it. */
+	invited: boolean;
 	roomId: RoomId | null;
 	data: Record<string, string>;
 };

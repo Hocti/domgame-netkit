@@ -31,7 +31,7 @@ export class FakeRtcWorld {
 	 */
 	factoryFor(owner: string): RtcFactory {
 		return () => {
-			const pc = new FakePc(this, owner, `pc${this.next++}`);
+			const pc = new FakePc(this, owner, `fake${this.next++}`);
 			this.pcs.set(pc.key, pc);
 			return pc as unknown as RTCPeerConnection;
 		};
@@ -84,6 +84,18 @@ const soon = (fn: () => void): void => {
 	(t as { unref?: () => void }).unref?.();
 };
 
+/** A description with the lines an invite is made of; the ufrag says which fake it came from. */
+const describe = (key: string, setup: string): string =>
+	[
+		'v=0',
+		`a=ice-ufrag:${key}`,
+		'a=ice-pwd:abcdefghijklmnopqrstuv',
+		`a=fingerprint:sha-256 ${Array(32).fill('AB').join(':')}`,
+		`a=setup:${setup}`,
+		'a=candidate:1 1 udp 2113937151 192.168.1.20 50000 typ host',
+		'',
+	].join('\r\n');
+
 class FakePc {
 	readonly key: string;
 	readonly owner: string;
@@ -115,11 +127,11 @@ class FakePc {
 	}
 
 	createOffer(): Promise<{ type: string; sdp: string }> {
-		return Promise.resolve({ type: 'offer', sdp: `fake:${this.key}` });
+		return Promise.resolve({ type: 'offer', sdp: describe(this.key, 'actpass') });
 	}
 
 	createAnswer(): Promise<{ type: string; sdp: string }> {
-		return Promise.resolve({ type: 'answer', sdp: `fake:${this.key}` });
+		return Promise.resolve({ type: 'answer', sdp: describe(this.key, 'active') });
 	}
 
 	setLocalDescription(d: { type: string; sdp: string }): Promise<void> {
@@ -131,7 +143,7 @@ class FakePc {
 
 	setRemoteDescription(d: { type: string; sdp: string }): Promise<void> {
 		this.remoteDescription = d;
-		const peer = this.world._get(d.sdp.replace('fake:', ''));
+		const peer = this.world._get(/a=ice-ufrag:(\S+)/.exec(d.sdp)?.[1] ?? '');
 		if (peer) {
 			this.other = peer;
 			peer.other = this;

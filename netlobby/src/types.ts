@@ -177,6 +177,8 @@ export type LeaveReason = 'quit' | 'kicked' | 'timeout' | 'hostClosed' | 'error'
 
 export type NetErrorCode =
 	| 'not_ready'
+	/** The caller called it off. Not a failure to report. */
+	| 'cancelled'
 	| 'no_room'
 	| 'already_in_room'
 	| 'room_full'
@@ -189,7 +191,16 @@ export type NetErrorCode =
 	| 'not_host'
 	| 'no_such_peer'
 	| 'msg_too_large'
+	/** No path to that machine: a firewall or router is in the way. A TURN relay gets round it. */
 	| 'peer_unreachable'
+	/** The host never answered. Nothing is known about the path to it. */
+	| 'no_answer'
+	/** The pasted text is not a whole invite code, or not the kind asked for. */
+	| 'bad_invite'
+	/** An invite from another game, or another version of this one. */
+	| 'wrong_game'
+	/** The reply belongs to an invite this room has not made, or has already used. */
+	| 'invite_used'
 	| 'transport'
 	| 'unsupported';
 

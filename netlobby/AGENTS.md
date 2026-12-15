@@ -17,7 +17,9 @@ src/ws/             wire protocol + WsLobby client (relay, plus the optional RTC
 src/hub/            ServerHub (the room server over any message socket) + WsLike. No node in it:
                     a browser runs it too
 src/p2p/            P2pLobby — the host's page runs the hub, players reach it over data channels;
-                    sockets.ts adapts a channel (and an in-page pipe) to both ends
+                    sockets.ts adapts a channel (and an in-page pipe) to both ends;
+                    invite.ts is the handshake as text, for players who carry it themselves
+src/rtc/turn.ts     a player's own TURN server: its ICE entry, and whether it answers
 server/             create.ts is the server as a library; main.ts is the CLI over it
                     wsframe (node) | bunws (bun) | control.html
 test/conformance.ts ONE suite, run against every adapter
@@ -57,6 +59,12 @@ test/conformance.ts ONE suite, run against every adapter
 10. **A data channel does not say when its far end dies.** A killed tab sends nothing; the browser
     calls the connection `failed` half a minute later. `P2pLobby.watch` gives up after a few
     seconds of `disconnected` instead. Do not replace it with a wait for `failed`.
+11. **A guest who waits for its reply to be carried back must keep sending.** Chrome gives up on the
+    host's addresses after about 18 s, and a router closes the hole with it. Adding the same
+    candidate again does nothing: only one with a **new foundation** is tried afresh, which is
+    what `candidateLines(d, round)` is for (`P2pLobby.knock`).
+12. **`peer_unreachable` is the code that tells a player to get a TURN server.** Anything that is
+    not a missing path (no answer, a refusal, a cancelled join) must have its own code.
 
 ## Rules
 
@@ -87,7 +95,7 @@ test/conformance.ts ONE suite, run against every adapter
 ## Commands
 
 ```bash
-pnpm test            # 179 tests: conformance ×7 worlds, rtc fallback, p2p, impairment, framing, clock
+pnpm test            # 191 tests: conformance ×7 worlds, rtc fallback, p2p, impairment, framing, clock
 pnpm serve           # dev server (node)      → http://localhost:8787/ control page
 pnpm serve:bun       # dev server (bun)
 pnpm build           # dist/netlobby.mjs + .iife.js + dist/server.{mjs,cjs} + dist/types
