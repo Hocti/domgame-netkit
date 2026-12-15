@@ -1,0 +1,374 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<title>netlobby dev server</title>
+		<style>
+			:root {
+				color-scheme: dark;
+				--bg: #14171a;
+				--panel: #1b1f23;
+				--line: #2a2f35;
+				--fg: #e4e7ea;
+				--muted: #98a3ae;
+				--accent: #6aa9ff;
+				--ok: #4ec98a;
+				--warn: #e2a03f;
+				--bad: #ef7a6d;
+			}
+			* {
+				box-sizing: border-box;
+			}
+			body {
+				margin: 0;
+				padding: 20px;
+				background: var(--bg);
+				color: var(--fg);
+				font: 13px/1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+			}
+			h1 {
+				font-size: 15px;
+				margin: 0 0 2px;
+			}
+			h2 {
+				font-size: 12px;
+				text-transform: uppercase;
+				letter-spacing: 0.08em;
+				color: var(--muted);
+				margin: 0 0 10px;
+			}
+			.sub {
+				color: var(--muted);
+				margin-bottom: 18px;
+			}
+			.grid {
+				display: grid;
+				grid-template-columns: repeat(auto-fit, minmax(330px, 1fr));
+				gap: 14px;
+			}
+			.panel {
+				background: var(--panel);
+				border: 1px solid var(--line);
+				border-radius: 10px;
+				padding: 14px 16px;
+			}
+			button {
+				font: inherit;
+				background: #232830;
+				color: var(--fg);
+				border: 1px solid var(--line);
+				border-radius: 6px;
+				padding: 4px 10px;
+				cursor: pointer;
+			}
+			button:hover {
+				border-color: var(--accent);
+				color: var(--accent);
+			}
+			button.on {
+				background: var(--accent);
+				color: #0b1220;
+				border-color: var(--accent);
+			}
+			button.danger:hover {
+				border-color: var(--bad);
+				color: var(--bad);
+			}
+			table {
+				border-collapse: collapse;
+				width: 100%;
+			}
+			th,
+			td {
+				text-align: left;
+				padding: 4px 8px 4px 0;
+				border-bottom: 1px solid var(--line);
+				white-space: nowrap;
+			}
+			th {
+				color: var(--muted);
+				font-weight: 400;
+			}
+			label {
+				display: grid;
+				grid-template-columns: 92px 1fr 62px;
+				align-items: center;
+				gap: 8px;
+				margin: 5px 0;
+			}
+			input[type='range'] {
+				width: 100%;
+			}
+			.val {
+				color: var(--accent);
+				text-align: right;
+			}
+			.row {
+				display: flex;
+				gap: 6px;
+				flex-wrap: wrap;
+				margin-bottom: 10px;
+			}
+			.muted {
+				color: var(--muted);
+			}
+			.ok {
+				color: var(--ok);
+			}
+			.warn {
+				color: var(--warn);
+			}
+			.bad {
+				color: var(--bad);
+			}
+			.scroll {
+				max-height: 240px;
+				overflow: auto;
+			}
+		</style>
+	</head>
+	<body>
+		<h1>netlobby dev server</h1>
+		<div class="sub" id="sub">connecting…</div>
+
+		<div class="grid">
+			<div class="panel">
+				<h2>network</h2>
+				<div class="row" id="presets"></div>
+				<div id="sliders"></div>
+				<div class="muted" style="margin-top: 10px">
+					Applies to every link without its own override. Reliable traffic is never dropped or
+					reordered — loss becomes a retransmit delay instead.
+				</div>
+			</div>
+
+			<div class="panel">
+				<h2>peers</h2>
+				<table>
+					<thead>
+						<tr>
+							<th>id</th>
+							<th>name</th>
+							<th>room</th>
+							<th>up</th>
+							<th>friends</th>
+							<th></th>
+						</tr>
+					</thead>
+					<tbody id="peers"></tbody>
+				</table>
+				<div class="muted" style="margin-top: 10px">
+					<b>freeze</b> keeps the socket open and stops all traffic — a hung machine. It is the
+					only one that exercises the netcode's timeout path; <b>kill</b> announces itself.
+				</div>
+			</div>
+
+			<div class="panel">
+				<h2>rooms</h2>
+				<div class="scroll" id="rooms"></div>
+			</div>
+
+			<div class="panel">
+				<h2>links</h2>
+				<div class="scroll">
+					<table>
+						<thead>
+							<tr>
+								<th>from → to</th>
+								<th>lat</th>
+								<th>jit</th>
+								<th>loss</th>
+								<th>reord</th>
+								<th>dup</th>
+							</tr>
+						</thead>
+						<tbody id="links"></tbody>
+					</table>
+				</div>
+				<div class="muted" style="margin-top: 10px">
+					Per <em>directed</em> link. One bad uplink is a different problem from being far away,
+					and only asymmetry tells them apart.
+				</div>
+			</div>
+		</div>
+
+		<script type="module">
+			const FIELDS = [
+				['latencyMs', 'latency', 0, 500, 1, 'ms'],
+				['jitterMs', 'jitter', 0, 200, 1, 'ms'],
+				['lossPct', 'loss', 0, 50, 0.5, '%'],
+				['reorderPct', 'reorder', 0, 50, 0.5, '%'],
+				['dupPct', 'duplicate', 0, 20, 0.5, '%'],
+			];
+			const PRESETS = ['perfect', 'lan', 'good', 'bad', 'awful'];
+
+			let state = null;
+			let dragging = false;
+			let editingFriends = false;
+
+			const api = async (path, body) => {
+				const res = await fetch(path, body ? { method: 'POST', body: JSON.stringify(body) } : undefined);
+				return res.json();
+			};
+
+			const el = (id) => document.getElementById(id);
+
+			function renderPresets() {
+				el('presets').innerHTML = '';
+				for (const name of PRESETS) {
+					const b = document.createElement('button');
+					b.textContent = name;
+					b.onclick = async () => draw(await api('/api/preset', { name }));
+					el('presets').append(b);
+				}
+			}
+
+			function renderSliders() {
+				el('sliders').innerHTML = '';
+				for (const [key, label, min, max, step, unit] of FIELDS) {
+					const l = document.createElement('label');
+					const name = document.createElement('span');
+					name.textContent = label;
+					const range = document.createElement('input');
+					range.type = 'range';
+					Object.assign(range, { min, max, step });
+					range.value = state.base[key];
+					const val = document.createElement('span');
+					val.className = 'val';
+					val.textContent = state.base[key] + unit;
+					// Pausing the poll while dragging keeps the thumb from being yanked back by a
+					// refresh that lands mid-gesture.
+					range.oninput = () => {
+						dragging = true;
+						val.textContent = range.value + unit;
+					};
+					range.onchange = async () => {
+						const impair = { ...state.base, [key]: Number(range.value) };
+						dragging = false;
+						draw(await api('/api/base', { impair }));
+					};
+					l.append(name, range, val);
+					el('sliders').append(l);
+				}
+			}
+
+			function renderPeers() {
+				el('peers').innerHTML = '';
+				if (!state.peers.length) {
+					el('peers').innerHTML = '<tr><td colspan="6" class="muted">nobody connected</td></tr>';
+					return;
+				}
+				for (const p of state.peers) {
+					const tr = document.createElement('tr');
+					const act = (label, action, cls = '') => {
+						const b = document.createElement('button');
+						b.textContent = label;
+						b.className = cls;
+						b.onclick = async () => draw(await api('/api/peer', { id: p.id, action }));
+						return b;
+					};
+					const cell = (t, cls = '') => {
+						const td = document.createElement('td');
+						td.textContent = t;
+						td.className = cls;
+						return td;
+					};
+					const actions = document.createElement('td');
+					actions.append(
+						p.frozen ? act('unfreeze', 'unfreeze', 'on') : act('freeze', 'freeze'),
+						document.createTextNode(' '),
+						act('kill', 'kill', 'danger')
+					);
+					// Fake friends (§12.4): comma-separated peer ids this connection "knows", editable
+					// here because two dev-server peers cannot declare each other before both have
+					// connected and seen each other's id.
+					const friendsCell = document.createElement('td');
+					const friendsInput = document.createElement('input');
+					friendsInput.type = 'text';
+					friendsInput.value = p.friends.join(',');
+					friendsInput.placeholder = 'p2,p3';
+					friendsInput.style.width = '90px';
+					friendsInput.onfocus = () => (editingFriends = true);
+					friendsInput.onblur = () => (editingFriends = false);
+					friendsInput.onchange = async () => {
+						const friends = friendsInput.value
+							.split(',')
+							.map((s) => s.trim())
+							.filter(Boolean);
+						draw(await api('/api/friends', { id: p.id, friends }));
+					};
+					friendsCell.append(friendsInput);
+					tr.append(
+						cell(p.id, p.frozen ? 'bad' : 'ok'),
+						cell(p.name),
+						cell(p.room ?? '—', p.room ? '' : 'muted'),
+						cell(p.uptimeSec + 's', 'muted'),
+						friendsCell,
+						actions
+					);
+					el('peers').append(tr);
+				}
+			}
+
+			function renderRooms() {
+				if (!state.rooms.length) {
+					el('rooms').innerHTML = '<div class="muted">no rooms</div>';
+					return;
+				}
+				el('rooms').textContent = '';
+				for (const r of state.rooms) {
+					const d = document.createElement('div');
+					d.style.marginBottom = '10px';
+					const members = r.members.map((m) => `${m.isHost ? '★' : ' '}${m.id} ${m.name}`).join('\n    ');
+					d.textContent =
+						`${r.id}  "${r.name}"  ${r.members.length}/${r.maxMembers}` +
+						`${r.joinable ? '' : '  [locked]'}\n    ${members}` +
+						(Object.keys(r.data).length ? `\n    data ${JSON.stringify(r.data)}` : '');
+					d.style.whiteSpace = 'pre';
+					el('rooms').append(d);
+				}
+			}
+
+			function renderLinks() {
+				el('links').innerHTML = '';
+				if (!state.links.length) {
+					el('links').innerHTML = '<tr><td colspan="6" class="muted">needs two peers</td></tr>';
+					return;
+				}
+				for (const l of state.links) {
+					const tr = document.createElement('tr');
+					const cells = [
+						`${l.from} → ${l.to}`,
+						l.impair.latencyMs,
+						l.impair.jitterMs,
+						l.impair.lossPct,
+						l.impair.reorderPct,
+						l.impair.dupPct,
+					];
+					for (const c of cells) {
+						const td = document.createElement('td');
+						td.textContent = String(c);
+						tr.append(td);
+					}
+					el('links').append(tr);
+				}
+			}
+
+			function draw(next) {
+				state = next;
+				el('sub').innerHTML =
+					`ws://${location.host} · unreliable ${state.caps.unreliable ? '<span class="ok">emulated</span>' : '<span class="warn">off (honest mode)</span>'}` +
+					` · max ${state.caps.maxMembers} per room · ${state.stats.sent} delivered, ${state.stats.dropped} dropped`;
+				if (!dragging) renderSliders();
+				if (!editingFriends) renderPeers();
+				renderRooms();
+				renderLinks();
+			}
+
+			renderPresets();
+			draw(await api('/api/state'));
+			setInterval(async () => draw(await api('/api/state')), 700);
+		</script>
+	</body>
+</html>

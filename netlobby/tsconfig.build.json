@@ -1,0 +1,24 @@
+{
+	"extends": "./tsconfig.base.json",
+	"compilerOptions": {
+		// The dev server is run straight from source by node and bun, and node's native ESM
+		// needs explicit extensions. Files on that path import each other as "./x.ts";
+		// rewriteRelativeImportExtensions turns those back into ".js" on emit.
+		"allowImportingTsExtensions": true,
+		"rewriteRelativeImportExtensions": true,
+		"declaration": true,
+		"emitDeclarationOnly": true,
+		"outDir": "dist/types",
+		// `server` is in here too, because `server/create.ts` is a published entry point: an app
+		// that embeds the server needs its types as much as a client needs the adapter's. That is
+		// what puts the emitted tree one level deeper (dist/types/src, dist/types/server) — see the
+		// paths in package.json's `exports`.
+		"rootDir": ".",
+		// Explicit because TS7 no longer pulls in every `@types/*` it can find, and `server/` is
+		// genuinely node code — node:http, Buffer, process. The typecheck project gets the same
+		// types incidentally, through vite.config.ts's `/// <reference types="vitest/config" />`.
+		"types": ["node"],
+		"noEmit": false
+	},
+	"include": ["src", "server", "global.d.ts"]
+}
