@@ -5,7 +5,7 @@ metadata, host operations, copied byte sends, invite, and typed events. `Loopbac
 deterministic in-process adapter and impairment engine. `WsLobby` supplies relay WebSocket with an
 optional WebRTC fast lane. Server entry points create/close the relay without forcing a CLI.
 `P2pLobby` needs no relay: the host's page runs `ServerHub`, players reach it over WebRTC data
-channels, and an injected `Rendezvous` (room list + one offer/answer exchange; `netsignal`'s
+channels, and an injected `Rendezvous` (room list + one offer/answer exchange; `@domgame-netkit/netsignal`'s
 `SignalClient`) is the only server. There the host leaving closes the room, and `transferHost`
 rejects `unsupported`.
 

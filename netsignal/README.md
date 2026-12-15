@@ -25,7 +25,7 @@ request per heartbeat.
 ## Use
 
 ```ts
-import { SignalClient } from 'netsignal';
+import { SignalClient } from '@domgame-netkit/netsignal';
 
 const signal = new SignalClient('https://your-deployment.vercel.app', 'your.game.id');
 
@@ -42,7 +42,7 @@ const rooms = await signal.list();
 const answerSdp = await signal.join(rooms[0].id, offerSdp, { name: 'bob' });
 ```
 
-`netlobby`'s `P2pLobby` takes a `SignalClient` as its `rendezvous` and does the WebRTC half:
+`@domgame-netkit/netlobby`'s `P2pLobby` takes a `SignalClient` as its `rendezvous` and does the WebRTC half:
 the host's page becomes the room server and every player holds a data channel to it.
 
 ## Run it
@@ -66,7 +66,7 @@ one of:
 Without either, every call but `/api/health` answers 503.
 
 ```bash
-pnpm run deploy      # builds dist/vercel/ and deploys it to the Vercel project `netsignal`
+pnpm run deploy      # builds dist/vercel/ and deploys it to the Vercel project `@domgame-netkit/netsignal`
 ```
 
 `GET /api/health` says which store a deployment is on: `"store":"shared"` is a working one.

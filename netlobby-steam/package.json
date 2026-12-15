@@ -1,10 +1,10 @@
 {
-	"name": "netlobby-steam",
+	"name": "@domgame-netkit/netlobby-steam",
 	"version": "0.1.0",
 	"license": "MIT",
 	"repository": {
 		"type": "git",
-		"url": "https://github.com/Hocti/netkit.git",
+		"url": "https://github.com/Hocti/domgame-netkit.git",
 		"directory": "netlobby-steam"
 	},
 	"type": "module",
@@ -15,7 +15,7 @@
 		"clean": "rm -rf .turbo"
 	},
 	"dependencies": {
-		"netlobby": "workspace:*",
+		"@domgame-netkit/netlobby": "workspace:*",
 		"steam_api": "workspace:*"
 	},
 	"devDependencies": {

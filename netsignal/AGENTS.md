@@ -52,5 +52,5 @@ test/store.test.ts  ONE conformance suite, run against every store
 pnpm test        # store conformance ×2, router rules, client against a real server
 pnpm serve       # node server/main.ts → http://localhost:9100
 pnpm build       # dist/netsignal.mjs + dist/{router,server}.mjs + dist/types
-pnpm run deploy  # dist/vercel/ → the Vercel project `netsignal`, production
+pnpm run deploy  # dist/vercel/ → the Vercel project `@domgame-netkit/netsignal`, production
 ```

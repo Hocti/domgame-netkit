@@ -1,11 +1,11 @@
 # API
 
 Everything below is exported from the package root. The simulator is a separate entry,
-`@hocti/netplay/lab` — see [LAB.md](LAB.md).
+`@domgame-netkit/netplay/lab` — see [LAB.md](LAB.md).
 
 ## Game and transport ports
 
-- `MatchGame<Config, Input>` — `frameMs`, `idleInput`, `inputCodec` (fixed-width `framesync`
+- `MatchGame<Config, Input>` — `frameMs`, `idleInput`, `inputCodec` (fixed-width `@domgame-netkit/framesync`
   codec), `configCodec` (validates the host's `init`), `hashState(state)`; optional `stateCodec`,
   `modelHash()`, `describeInput(input)`.
 - `MatchConfigShape` — what the layer reads of a config: optional `seed`, and
@@ -52,7 +52,7 @@ driver alike, so machines may arm prediction on different frames and still compu
 `onJump`, `onRecovered`, `onStepModeChange`, `isCpuSeat`, `observer`, `now`.
 
 - Set `game`, `session` (owned: disposed by `dispose()`), and optionally `history`
-  (`FrameHistoryPort`, structurally `modelstategame`'s `FrameHistory`).
+  (`FrameHistoryPort`, structurally `@domgame-netkit/modelstategame`'s `FrameHistory`).
 - `wire(session)` registers the snapshot, hard-jump, recovery and step-mode callbacks; `start()`
   from `session.onStart`.
 - `advance(sample)` → `'running' | 'inspecting' | 'handshake' | 'finished'`. `present` is handed

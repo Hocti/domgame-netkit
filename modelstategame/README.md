@@ -2,10 +2,10 @@
 
 Small deterministic game-state primitives with optional immutable model loading and a bounded
 frame history. The browser-safe root export has no filesystem dependency; Node.js model loading
-is available from `modelstategame/loader-node`.
+is available from `@domgame-netkit/modelstategame/loader-node`.
 
 ```ts
-import { FrameHistory, StateGame } from 'modelstategame';
+import { FrameHistory, StateGame } from '@domgame-netkit/modelstategame';
 
 type State = { tick: number; total: number };
 class Counter extends StateGame<State, undefined, number> {

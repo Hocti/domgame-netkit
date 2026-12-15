@@ -1,5 +1,5 @@
 {
-	"name": "state-presenter",
+	"name": "@domgame-netkit/state-presenter",
 	"version": "0.1.0",
 	"description": "Pure reconciliation plans for pooled presentation objects driven by immutable state",
 	"type": "module",
@@ -23,7 +23,7 @@
 	"license": "MIT",
 	"repository": {
 		"type": "git",
-		"url": "https://github.com/Hocti/netkit.git",
+		"url": "https://github.com/Hocti/domgame-netkit.git",
 		"directory": "state-presenter"
 	},
 	"files": ["dist", "LICENSE", "README.md", "package.json"],

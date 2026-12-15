@@ -18,7 +18,7 @@ The match layer for deterministic multiplayer games: everything between "the lob
 What a game supplies:
 
 ```ts
-import { MatchRunner, MatchSession, seatOwners, type MatchGame } from '@hocti/netplay';
+import { MatchRunner, MatchSession, seatOwners, type MatchGame } from '@domgame-netkit/netplay';
 
 const myGame: MatchGame<MyConfig, MyInput> = {
 	frameMs: 1000 / 60,
@@ -54,6 +54,6 @@ Out of scope: transports, lobbies, rendering, audio, UI, and the game's own rule
 `examples/cli.ts` is a whole two-machine match in one process. See [docs/API.md](docs/API.md),
 [docs/LIFECYCLE.md](docs/LIFECYCLE.md) and [docs/ADAPTER.md](docs/ADAPTER.md).
 
-**Testing a match without two machines:** `@hocti/netplay/lab` runs N real sessions on virtual
+**Testing a match without two machines:** `@domgame-netkit/netplay/lab` runs N real sessions on virtual
 time over a simulated lossy link and checks sync, truth and presentation on every frame —
 [docs/LAB.md](docs/LAB.md).

@@ -1,5 +1,5 @@
 {
-	"name": "rollback",
+	"name": "@domgame-netkit/rollback",
 	"version": "0.1.0",
 	"description": "Transport-free prediction, rollback and deterministic resimulation engine",
 	"type": "module",
@@ -24,7 +24,7 @@
 	"license": "MIT",
 	"repository": {
 		"type": "git",
-		"url": "https://github.com/Hocti/netkit.git",
+		"url": "https://github.com/Hocti/domgame-netkit.git",
 		"directory": "rollback"
 	},
 	"files": ["dist", "LICENSE", "README.md", "package.json"],

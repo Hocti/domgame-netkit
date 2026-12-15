@@ -7,7 +7,7 @@
 //
 // One interface for both halves (`MatchSession` and `MatchRunner`) because the tooling that wants
 // one wants the other: a stall is measured by the runner and explained by the session.
-import type { CheckpointReason } from 'framesync';
+import type { CheckpointReason } from '@domgame-netkit/framesync';
 import type { MatchConfigShape } from './matchGame';
 import type { MatchSession, PeerLostReason } from './matchSession';
 

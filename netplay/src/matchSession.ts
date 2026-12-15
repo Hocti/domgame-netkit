@@ -59,7 +59,7 @@ import {
 	type SessionClock,
 	type CheckpointReason,
 	type ConfirmedCheckpoint,
-} from 'framesync';
+} from '@domgame-netkit/framesync';
 import { MatchChannel, type MatchLink } from './link';
 import { describeMatchInput, type MatchConfigShape, type MatchGame } from './matchGame';
 import type { MatchObserver, MatchPacketInfo } from './observer';

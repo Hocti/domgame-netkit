@@ -1,5 +1,5 @@
 {
-	"name": "framesync",
+	"name": "@domgame-netkit/framesync",
 	"version": "0.1.0",
 	"description": "Transport-agnostic frame input packets and synchronization primitives for deterministic multiplayer games",
 	"type": "module",
@@ -29,7 +29,7 @@
 	"license": "MIT",
 	"repository": {
 		"type": "git",
-		"url": "https://github.com/Hocti/netkit.git",
+		"url": "https://github.com/Hocti/domgame-netkit.git",
 		"directory": "framesync"
 	},
 	"files": [

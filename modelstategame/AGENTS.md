@@ -1,4 +1,4 @@
-# `modelstategame`
+# `@domgame-netkit/modelstategame`
 
 Frame-based game state: `newState = f(previousState, inputs)`, plus optional JSON model
 loading/merging. Published as a standalone library; the original port deltas are listed below

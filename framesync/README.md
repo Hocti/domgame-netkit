@@ -8,7 +8,7 @@ relay envelopes, byte-budgeted redundant input packets, and confirmed checkpoint
 caller supplies codecs, hashes, roster authority, and reliable/unreliable byte ports.
 
 ```ts
-import { encodeInputPacket, decodeInputPacket } from 'framesync';
+import { encodeInputPacket, decodeInputPacket } from '@domgame-netkit/framesync';
 
 type Input = { buttons: number };
 const codec = {

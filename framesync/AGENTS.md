@@ -1,4 +1,4 @@
-# `framesync`
+# `@domgame-netkit/framesync`
 
 Transport-agnostic protocol building blocks for deterministic frame simulations.
 

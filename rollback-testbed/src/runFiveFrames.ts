@@ -1,4 +1,4 @@
-import { RollbackSession } from 'rollback';
+import { RollbackSession } from '@domgame-netkit/rollback';
 import { FRAMES_TO_PADDLE, BallAndPaddle, type Outcome, type PaddleInput, type BallState } from './ballAndPaddle';
 import type { UdpDatagram } from './udp';
 

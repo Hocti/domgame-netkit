@@ -5,7 +5,7 @@
 // session: two builds that differ here are two protocols. The live input delay and prediction
 // window start from {@link INPUT_DELAY} / {@link ROLLBACK_FRAMES} and are then moved by the host's
 // pulse — see `MatchSession`'s pulse section.
-import { delayFirstTuning } from 'framesync';
+import { delayFirstTuning } from '@domgame-netkit/framesync';
 
 /**
  * Frames between sampling a controller and the frame it applies to. **tuning**

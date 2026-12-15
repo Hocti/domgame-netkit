@@ -1,4 +1,4 @@
-# `state-presenter`
+# `@domgame-netkit/state-presenter`
 
 Pure presentation reconciliation. Keep this package renderer-, DOM-, game-, clock-, and
 network-agnostic. It produces operations only; adapters own objects and side effects. Public

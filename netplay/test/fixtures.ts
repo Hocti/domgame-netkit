@@ -5,7 +5,7 @@
 //   tests need a real fixed-width codec with values it can *reject*.
 // - **tally** — a one-byte input that each seat adds to its own counter. The smallest simulation
 //   that is deterministic, frame-numbered, and makes a desync visible as a number.
-import type { FixedInputCodec, ValueCodec } from 'framesync';
+import type { FixedInputCodec, ValueCodec } from '@domgame-netkit/framesync';
 import type { MatchGame, MatchLink } from '../src/index.js';
 
 /** FNV-1a over JSON — canonical enough for the plain, key-stable fixtures used here. */

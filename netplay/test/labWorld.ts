@@ -1,6 +1,6 @@
 // The world the lab tests run in: `netlobby`'s virtual clock and impairment engine, and the neutral
 // tally game at 60 Hz with a controller that behaves like a hand — held for a while, then changed.
-import { Impairer, Rng, VirtualClock, type LinkImpair } from 'netlobby';
+import { Impairer, Rng, VirtualClock, type LinkImpair } from '@domgame-netkit/netlobby';
 import { MatchLab, type LabMachineSpec } from '../src/lab/index.js';
 import { Tally, tallyGame, type TallyConfig, type TallyInput, type TallyState } from './fixtures.js';
 

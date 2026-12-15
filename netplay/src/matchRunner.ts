@@ -17,7 +17,7 @@
 // **Without a session** it is a machine playing by itself: sample, step, present. **With one**, the
 // inputs a frame is stepped with come from the session, and a frame whose inputs have not all
 // arrived is not stepped at all. Nothing the game presents ever learns which of the two it is in.
-import type { Simulatable } from 'rollback';
+import type { Simulatable } from '@domgame-netkit/rollback';
 import type { MatchConfigShape } from './matchGame';
 import type { MatchSession } from './matchSession';
 import type { MatchObserver } from './observer';

@@ -7,7 +7,7 @@ Zero runtime dependencies. Your game talks to `INetLobby`; which transport is un
 a WebSocket relay, a WebRTC mesh, or the two at once) is a startup decision, not a code change.
 
 ```ts
-import { LoopbackHub, Ch } from 'netlobby';
+import { LoopbackHub, Ch } from '@domgame-netkit/netlobby';
 
 const hub = new LoopbackHub({
 	seed: 'demo',
@@ -195,7 +195,7 @@ differently based on it.
 `server/create.ts` is the server as a library, so an application can host rather than connect:
 
 ```ts
-import { createNetlobbyServer } from 'netlobby/server';
+import { createNetlobbyServer } from '@domgame-netkit/netlobby/server';
 
 const server = await createNetlobbyServer({ port: 0, host: '0.0.0.0', honest: true, control: false });
 console.log(server.url); // ws://0.0.0.0:54123 — hand this to the other players
@@ -232,8 +232,8 @@ A browser cannot listen on a socket, so it cannot be the server above. It can st
 **the host's page runs the hub**, and every other player holds a WebRTC data channel to it.
 
 ```ts
-import { P2pLobby } from 'netlobby';
-import { SignalClient } from 'netsignal';
+import { P2pLobby } from '@domgame-netkit/netlobby';
+import { SignalClient } from '@domgame-netkit/netsignal';
 
 const lobby = new P2pLobby({
 	name: 'ann',
@@ -248,7 +248,7 @@ await lobby.createRoom({ name: 'den', maxMembers: 4 }); // this page is now the 
 The one thing two browsers cannot do unaided is find each other, so there is still a
 **rendezvous**: a place to list the room and to pass one offer and one answer. It holds no
 connection and carries no game traffic, which is why plain HTTP on a serverless platform is
-enough. `Rendezvous` is an interface; [`netsignal`](https://github.com/Hocti/netsignal) is the
+enough. `Rendezvous` is an interface; [`@domgame-netkit/netsignal`](https://github.com/Hocti/netsignal) is the
 implementation, and its `SignalClient` fits it as it is.
 
 Inside the room nothing is new. The hub is `ServerHub`, the players are `WsLobby` clients whose
@@ -356,7 +356,7 @@ against it.
 | WebSocket dev server + control page (node & bun) | done                                                                                                    |
 | conformance suite                                | done — 150 tests in all, the suite run against **six** worlds                                           |
 | WebRTC fast lane + automatic relay fallback      | done — `new WsLobby(url, { rtc: {} })`                                                                  |
-| embeddable server (`netlobby/server`)            | done                                                                                                    |
+| embeddable server (`@domgame-netkit/netlobby/server`)            | done                                                                                                    |
 | browser demo page                                | next                                                                                                    |
 | Steam adapter                                    | lives in the consuming repo — it must share one `steamworks-ffi-node` instance with the rest of the app |
 

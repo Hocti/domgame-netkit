@@ -1,5 +1,5 @@
 {
-	"name": "netsignal",
+	"name": "@domgame-netkit/netsignal",
 	"version": "0.1.0",
 	"description": "rendezvous for browser-hosted game rooms: a room list and a WebRTC offer/answer mailbox over plain HTTP, deployable on request-scoped serverless",
 	"type": "module",
@@ -46,7 +46,7 @@
 	"license": "MIT",
 	"repository": {
 		"type": "git",
-		"url": "https://github.com/Hocti/netkit.git",
+		"url": "https://github.com/Hocti/domgame-netkit.git",
 		"directory": "netsignal"
 	},
 	"readme": "README.md",

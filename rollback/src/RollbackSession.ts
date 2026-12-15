@@ -1,4 +1,4 @@
-// The `advanceFrame()` algorithm from `docs/netplay-rollback-plan.html` §8.2, generic over any
+// The classic rollback `advanceFrame()` loop, generic over any
 // `Simulatable<S, I>`. What it does, every call to `advance()`:
 //
 //  1. Reconcile: if a frame that was simulated using a *guess* for some seat has since had that
@@ -26,7 +26,7 @@ export type RollbackSessionOpts<S, I> = {
 	 *  this is never predicted and completeness never waits on it — see `isCpu`. */
 	idleInput: I;
 	/** Which seats never send input at all (CPU-driven) — those seats are never guessed and never
-	 *  block the stall check, matching `docs/netplay-rollback-plan.html` §8.3.8. */
+	 *  block the stall check. */
 	isCpu: (seat: number) => boolean;
 	/** How many frames ahead of the slowest seat's confirmed input this session may run on a
 	 *  guess. `0` degenerates to lockstep — see this file's header. The *starting* value only —

@@ -1,4 +1,4 @@
-import type { Simulatable } from 'rollback';
+import type { Simulatable } from '@domgame-netkit/rollback';
 
 export const FRAMES_TO_PADDLE = 5;
 export const BALL_Y = 2;

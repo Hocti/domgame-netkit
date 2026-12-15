@@ -18,8 +18,8 @@
 //
 // The clock and the wire are structural ports so that this library depends on no transport.
 // `netlobby`'s `VirtualClock({ auto: false })` and `Impairer` fit them as they are.
-import type { SessionClock } from 'framesync';
-import type { Simulatable } from 'rollback';
+import type { SessionClock } from '@domgame-netkit/framesync';
+import type { Simulatable } from '@domgame-netkit/rollback';
 import type { MatchLink } from '../link';
 import type { MatchConfigShape, MatchGame } from '../matchGame';
 import { MatchRunner } from '../matchRunner';

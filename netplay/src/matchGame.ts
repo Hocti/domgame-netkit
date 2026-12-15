@@ -5,7 +5,7 @@
 // fixed: how long a frame is, what "nobody pressed anything" looks like, how one seat's input fits
 // on the wire, how to check that the host's match config survived the trip, and how to fingerprint
 // a state. A game hands those over once, as a `MatchGame`, and imports the rest unchanged.
-import type { FixedInputCodec, ValueCodec } from 'framesync';
+import type { FixedInputCodec, ValueCodec } from '@domgame-netkit/framesync';
 
 /**
  * The part of a match config the match layer reads — nothing else is ever looked at.

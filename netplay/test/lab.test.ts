@@ -3,7 +3,7 @@
 // both confirmed is the same frame, it is the frame the players' real inputs produce, and every
 // confirmed frame was presented once — and then for what that scenario is about.
 import { describe, expect, it } from 'vitest';
-import { PRESETS, type LinkImpair } from 'netlobby';
+import { PRESETS, type LinkImpair } from '@domgame-netkit/netlobby';
 import type { LabReport } from '../src/lab/index.js';
 import { twitchInput, world } from './labWorld.js';
 

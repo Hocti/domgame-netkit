@@ -11,7 +11,7 @@ node server/main.ts --host 0.0.0.0 --port 9000 --control
 ```
 
 ```ts
-import { RoomListing, listRooms } from 'netdir';
+import { RoomListing, listRooms } from '@domgame-netkit/netdir';
 
 // the host, once its own game server is listening on 8787
 const listing = new RoomListing('http://rooms.example.com:9000', {
@@ -41,7 +41,7 @@ It answers **one** question: _what rooms exist for this game, and what address i
 It is not a lobby, not a relay and not a matchmaker. It never sees a member list, a ready flag, an
 input packet or a password. Once a player has an address, the directory is out of the story — the
 player opens a connection to the host's own server, and everything after that is between those two
-machines. Compare [`netlobby`](https://github.com/Hocti/netlobby), which is the layer that _does_
+machines. Compare [`@domgame-netkit/netlobby`](https://github.com/Hocti/netlobby), which is the layer that _does_
 carry a match, and which a host runs in its own process.
 
 That boundary is the whole design:
@@ -173,7 +173,7 @@ like. On a directly-exposed server, leave it off.
 ### As a library
 
 ```ts
-import { createNetdirServer } from 'netdir/server';
+import { createNetdirServer } from '@domgame-netkit/netdir/server';
 
 const dir = await createNetdirServer({ port: 9000, host: '0.0.0.0', control: false });
 console.log(dir.httpUrl);
@@ -183,7 +183,7 @@ await dir.close();
 ### On Vercel
 
 `api/index.ts` and `vercel.json` are the deployment. Everything routes to one handler wrapping
-`netdir/router` — the same router the CLI runs, so a client tested against a local directory is
+`@domgame-netkit/netdir/router` — the same router the CLI runs, so a client tested against a local directory is
 tested against the hosted one.
 
 **One thing must be configured.** A serverless function shares no memory with the next invocation,

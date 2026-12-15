@@ -1,6 +1,6 @@
 # The lab — a whole match on virtual time
 
-`@hocti/netplay/lab` runs N machines in one process. Every machine is the real thing — a
+`@domgame-netkit/netplay/lab` runs N machines in one process. Every machine is the real thing — a
 `MatchSession`, a `MatchRunner`, your simulation — and only the wall clock and the wire between
 machines are replaced. Ten minutes of a four-machine match over a 250 ms link with 15 % loss takes
 well under a second and gives the same answer every run.
@@ -11,8 +11,8 @@ tuning question. It is where a netcode change is tested before anybody opens two
 ## Using it
 
 ```ts
-import { MatchLab } from '@hocti/netplay/lab';
-import { Impairer, PRESETS, Rng, VirtualClock } from 'netlobby';
+import { MatchLab } from '@domgame-netkit/netplay/lab';
+import { Impairer, PRESETS, Rng, VirtualClock } from '@domgame-netkit/netlobby';
 
 const clock = new VirtualClock({ auto: false });
 const lab = new MatchLab<MyConfig, MyState, MyInput>({
@@ -32,7 +32,7 @@ const report = lab.report();
 ```
 
 The clock and the wire are structural ports (`LabClock`, `LabWire`), so this library depends on no
-transport. `netlobby`'s `VirtualClock({ auto: false })` and `Impairer` fit them as they are, and an
+transport. `@domgame-netkit/netlobby`'s `VirtualClock({ auto: false })` and `Impairer` fit them as they are, and an
 `Impairer` takes per-direction overrides (`setLink`) for a link that is bad one way only.
 
 `input(seat, tick)` is called once per frame that is about to run. A script is a pure function of

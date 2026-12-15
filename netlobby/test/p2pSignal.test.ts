@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { SignalClient } from 'netsignal';
-import { createSignalServer, type SignalServer } from 'netsignal/server';
+import { SignalClient } from '@domgame-netkit/netsignal';
+import { createSignalServer, type SignalServer } from '@domgame-netkit/netsignal/server';
 import { Ch, P2pLobby, type NetEvents, type Rendezvous } from '../src/index';
 import { FakeRtcWorld } from './fakeRtc';
 

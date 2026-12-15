@@ -15,4 +15,4 @@ machines with the same packaged build and App ID.
    ready, pause, or frame barrier.
 
 Record build commit, Steamworks SDK/runtime version, both OS versions, timestamps, and logs for any
-failure before marking P7 complete in the separation plan and `PROGRESS.md`.
+failure before marking the Steam transport verified on hardware.

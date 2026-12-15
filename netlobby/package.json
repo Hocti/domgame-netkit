@@ -1,5 +1,5 @@
 {
-	"name": "netlobby",
+	"name": "@domgame-netkit/netlobby",
 	"version": "0.1.0",
 	"description": "transport-agnostic lobby + P2P messaging interface for netplay, with an in-process loopback adapter for deterministic tests",
 	"type": "module",
@@ -43,7 +43,7 @@
 	"license": "MIT",
 	"repository": {
 		"type": "git",
-		"url": "https://github.com/Hocti/netkit.git",
+		"url": "https://github.com/Hocti/domgame-netkit.git",
 		"directory": "netlobby"
 	},
 	"readme": "README.md",
@@ -60,7 +60,7 @@
 		"@mono/configs": "workspace:*",
 		"@types/node": "latest",
 		"happy-dom": "^20.11.1",
-		"netsignal": "workspace:*",
+		"@domgame-netkit/netsignal": "workspace:*",
 		"typescript": "latest",
 		"vite": "latest",
 		"vitest": "^4.1.10"

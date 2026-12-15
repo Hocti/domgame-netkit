@@ -16,8 +16,8 @@ import type {
 	SendMode,
 	SendTarget,
 	SelfInfo,
-} from 'netlobby';
-import { NetError } from 'netlobby';
+} from '@domgame-netkit/netlobby';
+import { NetError } from '@domgame-netkit/netlobby';
 import {
 	steamNetBridge,
 	type SteamNetEvent,
