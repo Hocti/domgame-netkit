@@ -1,0 +1,29 @@
+{
+	"name": "state-presenter",
+	"version": "0.1.0",
+	"description": "Pure reconciliation plans for pooled presentation objects driven by immutable state",
+	"type": "module",
+	"module": "./dist/index.js",
+	"types": "./dist/index.d.ts",
+	"exports": {
+		".": {
+			"types": "./dist/index.d.ts",
+			"development": "./src/index.ts",
+			"import": "./dist/index.js"
+		}
+	},
+	"scripts": {
+		"build": "tsc -p tsconfig.build.json",
+		"test": "vitest run --passWithNoTests",
+		"typecheck": "tsc --noEmit -p tsconfig.json",
+		"clean": "rm -rf dist .turbo"
+	},
+	"keywords": ["game", "presentation", "pool", "reconciliation"],
+	"author": "hocti",
+	"license": "MIT",
+	"files": ["dist", "LICENSE", "README.md", "package.json"],
+	"devDependencies": {
+		"typescript": "latest",
+		"vitest": "^4.1.10"
+	}
+}

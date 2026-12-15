@@ -1,0 +1,51 @@
+{
+	"name": "@hocti/netplay",
+	"version": "0.1.0",
+	"description": "Game-agnostic match layer for deterministic multiplayer games: start handshake, input packets, pulse, pause/resync, checkpoints, rollback driver and frame runner",
+	"type": "module",
+	"module": "./dist/index.js",
+	"types": "./dist/index.d.ts",
+	"exports": {
+		".": {
+			"types": "./dist/index.d.ts",
+			"development": "./src/index.ts",
+			"import": "./dist/index.js"
+		},
+		"./lab": {
+			"types": "./dist/lab/index.d.ts",
+			"development": "./src/lab/index.ts",
+			"import": "./dist/lab/index.js"
+		}
+	},
+	"scripts": {
+		"build": "tsc -p tsconfig.build.json",
+		"test": "vitest run --passWithNoTests",
+		"typecheck": "tsc --noEmit -p tsconfig.json",
+		"clean": "rm -rf dist .turbo"
+	},
+	"keywords": [
+		"netplay",
+		"rollback",
+		"lockstep",
+		"multiplayer",
+		"netcode"
+	],
+	"author": "hocti",
+	"license": "MIT",
+	"files": [
+		"dist",
+		"docs",
+		"README.md",
+		"LICENSE",
+		"package.json"
+	],
+	"dependencies": {
+		"framesync": "workspace:*",
+		"rollback": "workspace:*"
+	},
+	"devDependencies": {
+		"netlobby": "workspace:*",
+		"typescript": "latest",
+		"vitest": "^4.1.10"
+	}
+}
