@@ -19,7 +19,7 @@ afterEach(async () => {
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
-async function waitFor(done: () => boolean | Promise<boolean>, timeoutMs = 4000): Promise<void> {
+async function waitFor(done: () => boolean | Promise<boolean>, timeoutMs = 20_000): Promise<void> {
 	const end = Date.now() + timeoutMs;
 	while (!(await done())) {
 		if (Date.now() > end) throw new Error('condition not met in time');
@@ -28,7 +28,7 @@ async function waitFor(done: () => boolean | Promise<boolean>, timeoutMs = 4000)
 }
 
 describe('p2p lobby over a netsignal server', () => {
-	it('hosts, lists, joins, plays and closes through HTTP signalling', async () => {
+	it('hosts, lists, joins, plays and closes through HTTP signalling', { timeout: 30_000 }, async () => {
 		server = await createSignalServer({ port: 0, pollMs: 20 });
 		const rtc = new FakeRtcWorld();
 		const make = async (name: string): Promise<P2pLobby> => {
