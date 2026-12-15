@@ -591,6 +591,35 @@ describe('the input exchange', () => {
 		expect(host.have(INPUT_DELAY)).toBe(true);
 	});
 
+	it('takes no notice of a member of the room who is not in the match', () => {
+		const { links } = room(['A', 'B', 'C']);
+		const owners = seatOwners(['A', 'B'], 0);
+		const mk = (id: 'A' | 'B') =>
+			new MatchSession({
+				game: stickGame,
+				link: links[id]!,
+				isHost: id === 'A',
+				hostId: 'A',
+				peerIds: ['A', 'B'],
+				owners,
+				config: cfg('room', 2),
+			});
+		const host = mk('A');
+		const guest = mk('B');
+		guest.onConfig(() => guest.declareReady());
+		host.declareReady();
+		expect(host.stage).toBe('running');
+
+		const jumps: number[] = [];
+		host.snapshot(() => ({ frame: 0, state: {} }));
+		host.onSync((frame) => jumps.push(frame));
+		links.C!.send('all', 1, new TextEncoder().encode(JSON.stringify({ t: 'p', f: 0 })), true);
+		expect(host.pause).toBeNull();
+		expect(guest.pause).toBeNull();
+		host.dropPeer('C');
+		expect(jumps).toEqual([]);
+	});
+
 	// The per-frame history digest — a couple of bytes on a packet that was going out anyway, and
 	// the only thing in this file that can answer "which frame did we stop agreeing at". The pulse
 	// hashes one frame every five seconds and a checkpoint carries a whole state; neither can say

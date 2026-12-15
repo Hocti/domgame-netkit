@@ -17,13 +17,16 @@ afterEach(async () => {
 	server = undefined;
 });
 
+/** Between two requests for the list: the server limits how often one address may ask. */
+const LIST_MS = 200;
+
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
-async function waitFor(done: () => boolean | Promise<boolean>, timeoutMs = 20_000): Promise<void> {
-	const end = Date.now() + timeoutMs;
+async function waitFor(done: () => boolean | Promise<boolean>, everyMs = 10): Promise<void> {
+	const end = Date.now() + 20_000;
 	while (!(await done())) {
 		if (Date.now() > end) throw new Error('condition not met in time');
-		await sleep(10);
+		await sleep(everyMs);
 	}
 }
 
@@ -60,7 +63,7 @@ describe('p2p lobby over a netsignal server', () => {
 		await expect(guest.joinRoom(room.id, { password: 'wrong' })).rejects.toMatchObject({ code: 'wrong_password' });
 		await guest.joinRoom(room.id, { password: 'sesame' });
 		expect(guest.room!.members.map((m) => m.name).sort()).toEqual(['ann', 'bob']);
-		await waitFor(async () => (await guest.listRooms())[0]?.memberCount === 2);
+		await waitFor(async () => (await guest.listRooms())[0]?.memberCount === 2, LIST_MS);
 		expect((await guest.listRooms())[0]!.joinable).toBe(false);
 
 		const got: NetEvents['message'][] = [];
@@ -73,7 +76,7 @@ describe('p2p lobby over a netsignal server', () => {
 		guest.on('roomClosed', (e) => closed.push(e));
 		await host.leaveRoom();
 		await waitFor(() => closed.length === 1);
-		await waitFor(async () => (await guest.listRooms()).length === 0);
+		await waitFor(async () => (await guest.listRooms()).length === 0, LIST_MS);
 		await expect(guest.joinRoom(room.id)).rejects.toMatchObject({ code: 'room_gone' });
 	});
 });

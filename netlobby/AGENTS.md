@@ -18,7 +18,8 @@ src/hub/            ServerHub (the room server over any message socket) + WsLike
                     a browser runs it too
 src/p2p/            P2pLobby — the host's page runs the hub, players reach it over data channels;
                     sockets.ts adapts a channel (and an in-page pipe) to both ends;
-                    invite.ts is the handshake as text, for players who carry it themselves
+                    invite.ts is the handshake as text, for players who carry it themselves;
+                    handover.ts hands the room to another member's page
 src/rtc/turn.ts     a player's own TURN server: its ICE entry, and whether it answers
 server/             create.ts is the server as a library; main.ts is the CLI over it
                     wsframe (node) | bunws (bun) | control.html
@@ -65,6 +66,11 @@ test/conformance.ts ONE suite, run against every adapter
     what `candidateLines(d, round)` is for (`P2pLobby.knock`).
 12. **`peer_unreachable` is the code that tells a player to get a TURN server.** Anything that is
     not a missing path (no answer, a refusal, a cancelled join) must have its own code.
+13. **A handover changes nothing until it is known to work.** The next host connects to every member
+    through the old room first; only then does the room move, in one step (`p2p/handover.ts`). Two
+    orderings hold it together: the next host runs the room *before* it tells anyone to come over,
+    and the old host keeps its hub until everyone has gone. `restore` keeps a place for each member,
+    so nobody sees a leave or a join.
 
 ## Rules
 
@@ -95,7 +101,7 @@ test/conformance.ts ONE suite, run against every adapter
 ## Commands
 
 ```bash
-pnpm test            # 191 tests: conformance ×7 worlds, rtc fallback, p2p, impairment, framing, clock
+pnpm test            # 197 tests: conformance ×7 worlds, rtc fallback, p2p, impairment, framing, clock
 pnpm serve           # dev server (node)      → http://localhost:8787/ control page
 pnpm serve:bun       # dev server (bun)
 pnpm build           # dist/netlobby.mjs + .iife.js + dist/server.{mjs,cjs} + dist/types

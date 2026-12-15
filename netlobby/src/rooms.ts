@@ -54,6 +54,13 @@ export class RoomDirectory {
 		this.peers.set(id, { id, name, avatarUrl, banKey, invited, roomId: null, data: {} });
 	}
 
+	/** A member kept for by {@link restore} is here: what it says about itself now stands. */
+	claimPeer(id: PeerId, name: string, avatarUrl?: string, identity?: string): void {
+		const { roomId, data } = this.peer(id);
+		this.addPeer(id, name, avatarUrl, identity);
+		Object.assign(this.peer(id), { roomId, data });
+	}
+
 	/** Leave whatever room they were in, then forget them entirely. */
 	removePeer(id: PeerId, reason: LeaveReason = 'quit'): Notice[] {
 		const notices = this.leave(id, reason);
@@ -275,6 +282,31 @@ export class RoomDirectory {
 		return this.toAll(room, (to) => ({ to, room: this.view(room), events: [{ ev: 'hostChanged', id: target }] }));
 	}
 
+	//carrying a room to another machine============================================
+
+	snapshot(id: RoomId): RoomSnapshot {
+		const { banned, members, hostId: _hostId, ...room } = this.roomOrThrow(id);
+		return {
+			...room,
+			data: { ...room.data },
+			banned: [...banned],
+			members: members.map((m) => {
+				const { name, avatarUrl, data } = this.peer(m);
+				return { id: m, name, avatarUrl, data: { ...data } };
+			}),
+		};
+	}
+
+	/** Open a room as it was elsewhere, under a new id and host, with a place kept for each member. */
+	restore(snapshot: RoomSnapshot, id: RoomId, hostId: PeerId): void {
+		const { members, banned, ...room } = snapshot;
+		for (const m of members) {
+			this.addPeer(m.id, m.name, m.avatarUrl);
+			Object.assign(this.peer(m.id), { roomId: id, data: { ...m.data } });
+		}
+		this.rooms.set(id, { ...room, id, hostId, members: members.map((m) => m.id), banned: new Set(banned) });
+	}
+
 	//views=========================================================================
 
 	brief(room: DirRoom): RoomBrief {
@@ -343,6 +375,19 @@ export type RoomDirectoryOpts = {
 	maxRooms?: number;
 	/** Name the next room, for a host whose room is already known elsewhere under an id. */
 	roomId?: () => RoomId;
+};
+
+/** A whole room, secrets included: what the machine that runs it next has to know. */
+export type RoomSnapshot = {
+	id: RoomId;
+	name: string;
+	maxMembers: number;
+	visibility: RoomVisibility;
+	joinable: boolean;
+	data: Record<string, string>;
+	password: string | undefined;
+	banned: string[];
+	members: { id: PeerId; name: string; avatarUrl?: string; data: Record<string, string> }[];
 };
 
 export type Notice = { to: PeerId; room: RoomDetail | null; events: S2CEvent[] };

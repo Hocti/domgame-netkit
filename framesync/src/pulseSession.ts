@@ -26,6 +26,8 @@ export type PulseSessionOptions<State> = {
 	isHost: boolean;
 	hostId: string;
 	peerIds: readonly string[];
+	/** Peers whose link the auto-tuner covers. Default all; a peer that only watches waits for nobody. */
+	tunedPeerIds?: readonly string[];
 	stage: () => 'init' | 'ready' | 'running';
 	hashState: (state: State) => number;
 	initialTuning: Tuning;
@@ -71,6 +73,7 @@ export class PulseSession<State> {
 	private isHost: boolean;
 	private hostId: string;
 	private readonly peerIds: string[];
+	private readonly tunedPeerIds: ReadonlySet<string>;
 	private readonly stage: () => 'init' | 'ready' | 'running';
 	private readonly hashState: (state: State) => number;
 	private readonly frameDurationMs: number;
@@ -110,6 +113,7 @@ export class PulseSession<State> {
 		this.isHost = options.isHost;
 		this.hostId = options.hostId;
 		this.peerIds = [...options.peerIds];
+		this.tunedPeerIds = new Set(options.tunedPeerIds ?? options.peerIds);
 		this.stage = options.stage;
 		this.hashState = options.hashState;
 		this.frameDurationMs = options.frameDurationMs;
@@ -308,7 +312,7 @@ export class PulseSession<State> {
 	private worstPeer(): Rtt | null {
 		let worst: Rtt | null = null;
 		for (const [id, value] of this.rtt) {
-			if (this.gone.has(id)) continue;
+			if (this.gone.has(id) || !this.tunedPeerIds.has(id)) continue;
 			if (!worst || value.srtt > worst.srtt) worst = value;
 		}
 		return worst;

@@ -1,7 +1,7 @@
 import { RealClock } from '../clock.ts';
 import { Impairer, PERFECT, PRESETS, type LinkImpair, type PresetName } from '../impair.ts';
 import { Rng } from '../rng.ts';
-import { RoomDirectory, type Notice } from '../rooms.ts';
+import { RoomDirectory, type Notice, type RoomSnapshot } from '../rooms.ts';
 import { NetError, type NetCaps, type PeerId, type RoomBrief, type RoomDetail, type SendMode } from '../types.ts';
 
 type ResValue = RoomDetail | RoomBrief[] | PeerId[];
@@ -12,7 +12,7 @@ import {
 	encodeData,
 	encodeText,
 	type C2S,
-	type RtcSignal,
+	type PeerSignal,
 	type S2C,
 	type S2CEvent,
 } from '../ws/protocol.ts';
@@ -45,6 +45,9 @@ export class ServerHub {
 
 	private readonly dir: RoomDirectory;
 	private readonly conns = new Map<PeerId, Conn>();
+	/** Members of a {@link restore}d room not connected yet, and the signalling waiting for them. */
+	private readonly kept = new Map<PeerId, S2C[]>();
+	private keptTimer?: ReturnType<typeof setTimeout>;
 	private nextPeer = 1;
 	readonly stats = { sent: 0, dropped: 0, bytes: 0 };
 
@@ -111,9 +114,10 @@ export class ServerHub {
 
 	/**
 	 * Take over a freshly upgraded socket. The peer exists only once it says `hello`. `invited`: the
-	 * host handed this connection its way in, so the room's password is not asked for.
+	 * host handed this connection its way in, so the room's password is not asked for. `as`: it is
+	 * this member of a {@link restore}d room, and takes the place kept for them.
 	 */
-	attach(ws: WsLike, remote: string, opts: { invited?: boolean } = {}): void {
+	attach(ws: WsLike, remote: string, opts: { invited?: boolean; as?: PeerId } = {}): void {
 		let id: PeerId | null = null;
 		const handleText = (s: string): void => {
 			const msg = decodeText<C2S>(s);
@@ -157,7 +161,8 @@ export class ServerHub {
 					!this.conns.has(msg.id)
 						? msg.id
 						: undefined;
-				id = wanted ?? `p${this.nextPeer++}`;
+				const back = opts.as !== undefined ? this.kept.get(opts.as) : undefined;
+				id = back ? opts.as! : (wanted ?? `p${this.nextPeer++}`);
 				const now = Date.now();
 				this.conns.set(id, {
 					id,
@@ -169,8 +174,16 @@ export class ServerHub {
 					lastSeen: now,
 					friends,
 				});
-				this.dir.addPeer(id, name, avatarUrl, token, opts.invited);
-				this.sendTo(ws, { t: 'welcome', v: PROTOCOL_VERSION, id, caps: this.caps });
+				if (!back) {
+					this.dir.addPeer(id, name, avatarUrl, token, opts.invited);
+					this.sendTo(ws, { t: 'welcome', v: PROTOCOL_VERSION, id, caps: this.caps });
+					return;
+				}
+				this.kept.delete(id);
+				this.dir.claimPeer(id, name, avatarUrl, token);
+				const room = this.dir.detail(this.dir.roomIds()[0]!);
+				this.sendTo(ws, { t: 'welcome', v: PROTOCOL_VERSION, id, caps: this.caps, room });
+				for (const msg of back) this.sendTo(ws, msg);
 				return;
 			}
 			if (!id) return; // anything before hello is ignored
@@ -218,6 +231,35 @@ export class ServerHub {
 				this.impair.forget(gone);
 			},
 		});
+	}
+
+	/** The room of a hub that runs one, to be carried on by another machine. */
+	carry(): RoomSnapshot {
+		return this.dir.snapshot(this.dir.roomIds()[0]!);
+	}
+
+	/**
+	 * Run a room another hub gave up ({@link carry}). Every member keeps their place and data until
+	 * they connect ({@link attach} with `as`); who has not by `graceMs` has left.
+	 */
+	restore(snapshot: RoomSnapshot, hostId: PeerId, graceMs: number): void {
+		this.dir.restore(snapshot, this.opts.roomId?.() ?? snapshot.id, hostId);
+		for (const m of snapshot.members) this.kept.set(m.id, []);
+		this.keptTimer = setTimeout(() => {
+			for (const id of [...this.kept.keys()]) {
+				this.kept.delete(id);
+				this.route(id, this.dir.removePeer(id, 'timeout'));
+			}
+		}, graceMs);
+	}
+
+	/** How many members of a {@link restore}d room are still to connect. */
+	get awaiting(): number {
+		return this.kept.size;
+	}
+
+	get connected(): number {
+		return this.conns.size;
 	}
 
 	/** Peers currently connected, for the control page. */
@@ -288,6 +330,7 @@ export class ServerHub {
 
 	close(): void {
 		if (this.reapTimer) clearInterval(this.reapTimer);
+		clearTimeout(this.keptTimer);
 		for (const c of [...this.conns.values()]) c.ws.close(1001);
 		this.conns.clear();
 		this.clock.stop();
@@ -427,9 +470,12 @@ export class ServerHub {
 	 * opens, the game's packets go peer-to-peer and this server never sees them again, which is
 	 * the entire reason the fast lane exists.
 	 */
-	private onSignal(from: PeerId, to: PeerId, sig: RtcSignal): void {
+	private onSignal(from: PeerId, to: PeerId, sig: PeerSignal): void {
 		if (!this.dir.isTogether(from, to)) return;
-		this.hop(from, to, 'reliable', () => this.reply(to, { t: 'sig', from, sig }));
+		const msg: S2C = { t: 'sig', from, sig };
+		const kept = this.kept.get(to);
+		if (kept) kept.push(msg);
+		else this.hop(from, to, 'reliable', () => this.reply(to, msg));
 	}
 
 	//data==========================================================================

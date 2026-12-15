@@ -68,6 +68,11 @@ share a queue between per-frame input and everything else, or a single drop free
 | `Ch.input` (0)   | per-frame input                                                  | unreliable, tiny, never retransmitted — the next packet carries it again |
 | `Ch.control` (1) | match start, parameter changes, disconnect rulings, state hashes | reliable                                                                 |
 | `Ch.bulk` (2)    | chat, large payloads                                             | reliable — kept off `control` so a big send cannot delay a barrier       |
+| `Ch.voice` (3)   | voice chat                                                       | unreliable — a late packet is worth nothing                              |
+| `Ch.ping` (4)    | `PingMeter`'s questions and answers                              | unreliable                                                               |
+
+`new PingMeter(lobby)` measures the round trip to every member, for a roster to show while no match
+is running (`meter.of(id)`; `dispose()` it with the lobby). Every member has to run one.
 
 ### Who gets in: passwords and bans
 
@@ -257,8 +262,8 @@ data and the fast lane between players are the code the relay runs. What does di
 
 |                                              | relay server                        | `P2pLobby`                                             |
 | -------------------------------------------- | ----------------------------------- | ------------------------------------------------------ |
-| the host leaves                              | the room migrates to another member | the room closes (`roomClosed`, `hostClosed`)           |
-| `transferHost`                               | ✓                                   | ✗ — the host's machine is the room                     |
+| the host leaves                              | the room migrates to another member | the room closes (`roomClosed`, `hostClosed`), unless it was handed over first |
+| `transferHost`                               | at once                             | the next host connects to everyone, then the room moves to its page, under a new id; rejects `peer_unreachable` with nothing changed |
 | two players with no direct path              | relayed by the server               | relayed by the host                                    |
 | a player with no direct path **to the host** | n/a                                 | cannot join (`peer_unreachable`) without a TURN server |
 | listing                                      | the server's own                    | the rendezvous', refreshed as the room changes         |

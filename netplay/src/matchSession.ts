@@ -365,6 +365,7 @@ export class MatchSession<Config extends MatchConfigShape = MatchConfigShape, In
 			isHost: opts.isHost,
 			hostId: opts.hostId,
 			peerIds: opts.peerIds,
+			tunedPeerIds: opts.peerIds.filter((id) => this.owners.includes(id)),
 			stage: () => this.barrier.stage,
 			hashState: (state) => this.game.hashState(state),
 			initialTuning: {
@@ -1550,10 +1551,11 @@ export class MatchSession<Config extends MatchConfigShape = MatchConfigShape, In
 	 * **Half-handled, knowingly:** this stops a departed peer's *input* being waited for, and
 	 * nothing more — no host promotion, no resimulation. A *host's* departure is the caller's to
 	 * decide: {@link migrateHost} onto a transport-selected successor, or end the match — so this
-	 * method never needs to know it just lost its host, only that a peer did.
+	 * method never needs to know it just lost its host, only that a peer did. A member of the room
+	 * who is not in this match is nobody to it.
 	 */
 	dropPeer(id: string): void {
-		if (this.gone.has(id)) return;
+		if (this.gone.has(id) || !this.peerIds.includes(id)) return;
 		this.gone.add(id);
 		this.barrier.dropPeer(id);
 		this.pulse.dropPeer(id);
@@ -1611,6 +1613,8 @@ export class MatchSession<Config extends MatchConfigShape = MatchConfigShape, In
 	}
 
 	private receive(from: string, ch: number, data: Uint8Array): void {
+		// The link carries the whole room, and the room may hold machines that are not in this match.
+		if (!this.peerIds.includes(from)) return;
 		if (ch === CH_INPUT) {
 			// A disconnect ruling is authoritative for the rest of this match. An already-buffered
 			// packet from that machine must not revive one of its seats on just one peer.

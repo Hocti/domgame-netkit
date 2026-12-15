@@ -329,6 +329,55 @@ describe('pausing', () => {
 	});
 });
 
+describe('a machine that only watches', () => {
+	it.each([
+		{ who: 'a guest', machines: [1, 1, 0], tuning: ROLLBACK },
+		{ who: 'a guest, in lockstep', machines: [1, 1, 0], tuning: LOCKSTEP },
+		{ who: 'the host', machines: [0, 1, 1], tuning: ROLLBACK },
+	])('sees the same match and holds nobody up: $who', ({ machines, tuning }) => {
+		const seated = world({ seed: 'watch', impair: PRESETS.bad, machines: [1, 1], tuning });
+		seated.lab.run(20_000);
+		const alone = seated.lab.report().verifiedThrough;
+		seated.lab.dispose();
+		const { lab } = world({ seed: 'watch', impair: PRESETS.bad, machines, tuning });
+		lab.run(20_000);
+		expect(undisturbed(lab.report()).verifiedThrough).toBeGreaterThan(alone * 0.85);
+		lab.dispose();
+	});
+
+	it('may have a far worse link than the players: the automatic delay is not set by it', () => {
+		const { lab, impairer } = world({ seed: 'far', impair: PRESETS.lan, machines: [1, 1, 0] });
+		for (const id of ['m0', 'm1']) {
+			impairer.setLink(id, 'm2', PRESETS.awful);
+			impairer.setLink('m2', id, PRESETS.awful);
+		}
+		lab.run(20_000);
+		const report = sound(lab.report());
+		expect(report.machines[0]!.tuning.inputDelay).toBeLessThanOrEqual(3);
+		for (const player of report.machines.slice(0, 2)) expect(player.longestStallMs).toBeLessThan(100);
+		lab.dispose();
+	});
+
+	it('stops and resumes with the players, and may leave without being waited for', () => {
+		const { lab } = world({ seed: 'watch-pause', impair: PRESETS.good, machines: [1, 1, 0], tuning: ROLLBACK });
+		lab.run(3000);
+		const host = lab.machine('m0');
+		host.session.requestPause(host.sim!.fullState!.tick);
+		lab.run(2000);
+		expect(new Set(lab.machines.map((machine) => machine.sim!.fullState!.tick)).size).toBe(1);
+		host.session.requestResume();
+		lab.run(3000);
+		lab.leave('m2');
+		lab.run(5000);
+		const [first, second] = sound(lab.report()).machines;
+		for (const player of [first!, second!]) {
+			expect(player.peersLost).toEqual(['m2']);
+			expect(player.longestStallMs).toBeLessThan(1000);
+		}
+		lab.dispose();
+	});
+});
+
 describe('machines that do not tick alike', () => {
 	it('144 Hz, 30 Hz and 60 Hz displays run one 60 Hz match', () => {
 		const { lab } = world({

@@ -3,6 +3,7 @@ export { BaseLobby } from './baseLobby';
 export { Emitter } from './emitter';
 export { RoomDirectory, type Notice } from './rooms';
 export * from './ws/protocol';
+export { PingMeter } from './pingMeter';
 export { Rng, type RngState } from './rng';
 export { VirtualClock, RealClock, type Clock, type Task } from './clock';
 export { Impairer, PERFECT, PRESETS, type LinkImpair, type PresetName } from './impair';

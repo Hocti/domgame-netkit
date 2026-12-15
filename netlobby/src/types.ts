@@ -48,6 +48,8 @@ export const Ch = {
 	 * there would stall speech behind a file.
 	 */
 	voice: 3,
+	/** `PingMeter`'s questions and answers. */
+	ping: 4,
 } as const;
 
 /**

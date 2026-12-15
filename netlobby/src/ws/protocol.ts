@@ -1,3 +1,4 @@
+import type { RoomSnapshot } from '../rooms.ts';
 import type {
 	CreateRoomOpts,
 	LeaveReason,
@@ -124,6 +125,21 @@ export type RtcSignal =
 	/** "I have gone" — saves the far end from waiting out its connect deadline. */
 	| { k: 'bye' };
 
+/** One step of handing a player-hosted room to another member — see `p2p/handover.ts`. */
+export type HandoverMsg =
+	| { step: 'next'; id: PeerId }
+	| { step: 'prepare'; listed: boolean }
+	| { step: 'offer'; sdp: string }
+	| { step: 'answer'; sdp: string }
+	| { step: 'ready' }
+	| { step: 'failed'; peer: PeerId }
+	| { step: 'take'; room: RoomSnapshot }
+	| { step: 'live' }
+	| { step: 'cancel' };
+
+/** Everything two members of a room say to each other past the server's understanding. */
+export type PeerSignal = RtcSignal | { k: 'host'; m: HandoverMsg };
+
 export type C2S =
 	// `friends` is dev-server-only make-believe (§12.4 of the multiplayer UI plan): a list of peer
 	// ids this connection declares as friends, standing in for Steam's local friend list so the
@@ -153,7 +169,7 @@ export type C2S =
 	 * duplicate it. A blob that cannot be delivered is dropped silently, exactly like a lost ICE
 	 * candidate on a real network — which is a case the handshake already has to survive.
 	 */
-	| { t: 'sig'; to: PeerId; sig: RtcSignal }
+	| { t: 'sig'; to: PeerId; sig: PeerSignal }
 	/**
 	 * "I am still here." No `rid` and no reply — the server's only interest is that a frame
 	 * arrived at all, which is what its idle reaper measures (`ServerHub.reapIdle`).
@@ -175,7 +191,8 @@ export type S2CEvent =
 	| { ev: 'roomClosed'; reason: LeaveReason };
 
 export type S2C =
-	| { t: 'welcome'; v: number; id: PeerId; caps: NetCaps }
+	/** `room`: the one this connection is already a member of, when it resumed a place kept for it. */
+	| { t: 'welcome'; v: number; id: PeerId; caps: NetCaps; room?: RoomDetail }
 	| { t: 'res'; rid: ReqId; ok: true; value?: RoomDetail | RoomBrief[] | PeerId[] | null }
 	| { t: 'res'; rid: ReqId; ok: false; code: NetErrorCode; message: string; peer?: PeerId }
 	/**
@@ -186,7 +203,7 @@ export type S2C =
 	| { t: 'room'; room: RoomDetail | null }
 	| ({ t: 'ev' } & S2CEvent)
 	/** The other half of `C2S['sig']`, with the sender named instead of the recipient. */
-	| { t: 'sig'; from: PeerId; sig: RtcSignal }
+	| { t: 'sig'; from: PeerId; sig: PeerSignal }
 	| { t: 'err'; code: NetErrorCode; message: string; peer?: PeerId; fatal: boolean };
 
 export const encodeText = (m: C2S | S2C): string => JSON.stringify(m);

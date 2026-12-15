@@ -42,6 +42,10 @@ export class FakeRtcWorld {
 		this.blocked.add(pair(a, b));
 	}
 
+	unblock(a: string, b: string): void {
+		this.blocked.delete(pair(a, b));
+	}
+
 	/** Break every open channel between these two, as a route flap or a sleeping laptop would. */
 	cut(a: string, b: string): void {
 		this.block(a, b);

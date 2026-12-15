@@ -21,7 +21,7 @@ const CAPS: NetCaps = {
 	kick: true,
 	passwords: true,
 	bans: true,
-	transferHost: false,
+	transferHost: true,
 	hostAutoMigrate: false,
 	unreliable: true,
 	maxReliableBytes: 1024 * 1024,
@@ -243,13 +243,155 @@ describe('p2p lobby', () => {
 		await expect(guest.joinRoom(room.id)).rejects.toMatchObject({ code: 'peer_unreachable' });
 		expect(guest.room).toBeNull();
 	});
+});
 
-	it('cannot hand the host role on', async () => {
+describe('handing a room to another member', () => {
+	type Told = { changed: string[]; joined: string[]; left: string[]; closed: number; errors: string[] };
+	const listen = (l: P2pLobby): Told => {
+		const told: Told = { changed: [], joined: [], left: [], closed: 0, errors: [] };
+		l.on('hostChanged', (e) => told.changed.push(e.id));
+		l.on('memberJoin', (m) => told.joined.push(m.id));
+		l.on('memberLeave', (m) => told.left.push(m.id));
+		l.on('roomClosed', () => told.closed++);
+		l.on('error', (e) => told.errors.push(e.message));
+		return told;
+	};
+	const room4 = async (w: World, opts: { password?: string } = {}) => {
+		const all = [await w.join(), await w.join(), await w.join()];
+		const room = await all[0]!.createRoom({
+			name: 'den',
+			maxMembers: 4,
+			data: { map: 'ice' },
+			password: opts.password,
+		});
+		for (const l of all.slice(1)) await l.joinRoom(room.id, opts);
+		await waitFor(() => all.every((l) => l.room?.members.length === 3));
+		return all as [P2pLobby, P2pLobby, P2pLobby];
+	};
+
+	it('moves everybody, with their data, and lets the old host leave', async () => {
 		const w = world();
-		const host = await w.join();
-		const guest = await w.join();
-		const room = await host.createRoom({ name: 'den', maxMembers: 4 });
-		await guest.joinRoom(room.id);
-		await expect(host.transferHost(guest.self!.id)).rejects.toMatchObject({ code: 'unsupported' });
+		const [host, next, third] = await room4(w);
+		await third.setSelfData({ seat: 'red' });
+		await waitFor(() => next.room!.members[2]!.data.seat === 'red');
+		const oldId = host.room!.id;
+		const order = host.room!.members.map((m) => m.id);
+		const told = [host, next, third].map(listen);
+
+		await host.transferHost(next.self!.id);
+		await waitFor(() => told.every((t) => t.changed.length === 1));
+		for (const l of [host, next, third]) {
+			expect(l.room).toMatchObject({ name: 'den', hostId: next.self!.id, data: { map: 'ice' }, joinable: true });
+			expect(l.room!.id).not.toBe(oldId);
+			expect(l.room!.members.map((m) => m.id)).toEqual(order);
+			expect(l.room!.members[2]!.data).toEqual({ seat: 'red' });
+		}
+		await waitFor(() => w.rendezvous.rooms.size === 1);
+		expect([...w.rendezvous.rooms.keys()]).toEqual([next.room!.id]);
+
+		await host.leaveRoom();
+		await waitFor(() => next.room!.members.length === 2 && third.room!.members.length === 2);
+		await next.setRoomData({ map: 'lava' });
+		await waitFor(() => third.room!.data.map === 'lava');
+		expect(told.map((t) => [t.joined, t.closed, t.errors])).toEqual([
+			[[], 0, []],
+			[[], 0, []],
+			[[], 0, []],
+		]);
+		expect(told[1]!.left).toEqual([host.self!.id]);
+
+		const late = await w.join();
+		await late.joinRoom(next.room!.id);
+		await waitFor(() => third.room!.members.length === 3);
+	});
+
+	it('carries messages between everyone afterwards', async () => {
+		const w = world();
+		const [host, next, third] = await room4(w);
+		await host.transferHost(third.self!.id);
+		await waitFor(() => next.room!.hostId === third.self!.id);
+		const got: string[] = [];
+		next.on('message', (m) => got.push(`${m.from}:${m.data[0]}`));
+		host.send(next.self!.id, Ch.input, new Uint8Array([1]), 'reliable');
+		third.send('all', Ch.input, new Uint8Array([2]), 'unreliable');
+		await waitFor(() => got.length === 2);
+		expect(got.sort()).toEqual([`${host.self!.id}:1`, `${third.self!.id}:2`].sort());
+	});
+
+	it('keeps the password and the bans', async () => {
+		const w = world();
+		const [host, next, third] = await room4(w, { password: 'sesame' });
+		await host.kick(third.self!.id, undefined, { ban: true });
+		await waitFor(() => third.room === null && next.room!.members.length === 2);
+		await host.transferHost(next.self!.id);
+		const id = next.room!.id;
+		await expect(third.joinRoom(id, { password: 'sesame' })).rejects.toMatchObject({ code: 'banned' });
+		const late = await w.join();
+		await expect(late.joinRoom(id)).rejects.toMatchObject({ code: 'wrong_password' });
+		await late.joinRoom(id, { password: 'sesame' });
+	});
+
+	it('changes nothing when the next host cannot reach somebody, and says who', async () => {
+		const w = world();
+		const [host, next, third] = await room4(w);
+		w.rtc.block('m2', 'm3');
+		const told = [host, next, third].map(listen);
+		const id = host.room!.id;
+		await expect(host.transferHost(next.self!.id)).rejects.toMatchObject({
+			code: 'peer_unreachable',
+			peer: third.self!.id,
+		});
+		await host.setRoomData({ map: 'lava' });
+		await waitFor(() => third.room!.data.map === 'lava' && next.room!.data.map === 'lava');
+		expect(host.room).toMatchObject({ id, hostId: host.self!.id });
+		expect(told.map((t) => [t.changed, t.left, t.closed])).toEqual([
+			[[], [], 0],
+			[[], [], 0],
+			[[], [], 0],
+		]);
+		expect([...w.rendezvous.rooms.keys()]).toEqual([id]);
+
+		w.rtc.unblock('m2', 'm3');
+		await host.transferHost(next.self!.id);
+		await waitFor(() => third.room!.hostId === next.self!.id);
+	});
+
+	it('does not lose what a member writes while the room is moving', async () => {
+		const w = world();
+		const [host, next, third] = await room4(w);
+		const given = host.transferHost(next.self!.id);
+		let n = 0;
+		const writing = setInterval(() => void third.setSelfData({ n: String(++n) }).catch(() => {}), 3);
+		await given;
+		await sleep(40);
+		clearInterval(writing);
+		await waitFor(() => [host, next, third].every((l) => l.room!.members[2]!.data.n === String(n)));
+	});
+
+	it('is over when the chosen member leaves first, and only the host may start one', async () => {
+		const w = world();
+		const [host, next, third] = await room4(w);
+		await expect(third.transferHost(next.self!.id)).rejects.toMatchObject({ code: 'not_host' });
+		w.rtc.block('m2', 'm3');
+		const given = host.transferHost(next.self!.id);
+		const failed = expect(given).rejects.toMatchObject({ code: 'no_such_peer' });
+		await sleep(10);
+		await next.leaveRoom();
+		await failed;
+		await host.transferHost(third.self!.id);
+		expect(third.room!.hostId).toBe(third.self!.id);
+	});
+
+	it('can be handed back, and leaves no connection behind', async () => {
+		const w = world();
+		const [host, next, third] = await room4(w);
+		await host.transferHost(next.self!.id);
+		await waitFor(() => third.room!.hostId === next.self!.id);
+		await next.transferHost(host.self!.id);
+		await waitFor(() => [host, next, third].every((l) => l.room?.hostId === host.self!.id));
+		await host.leaveRoom();
+		await waitFor(() => next.room === null && third.room === null);
+		await waitFor(() => w.rtc.liveConnections() === 0);
+		expect(w.rendezvous.rooms.size).toBe(0);
 	});
 });

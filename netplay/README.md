@@ -46,6 +46,10 @@ clock.onTick(() => {
 });
 ```
 
+A machine named in `peerIds` that owns no seat **watches**: it runs the same simulation, pauses and
+resumes with everyone, and may leave at any time. Nobody waits for it, and its link does not set the
+automatic delay.
+
 `link` is a `MatchLink` — `send(to, ch, bytes, reliable)` and `onMessage` over whatever transport
 the game uses. Developer tooling sees the match through an optional `MatchObserver`; the library
 holds no global state.

@@ -25,6 +25,7 @@ import {
 	encodeData,
 	encodeText,
 	type C2S,
+	type HandoverMsg,
 	type ReqId,
 	type S2C,
 	type S2CEvent,
@@ -174,6 +175,7 @@ export class WsLobby extends BaseLobby implements INetLobby {
 						this.startMesh();
 						this._caps = this.mesh ? { ...msg.caps, unreliable: true } : msg.caps;
 						this.startKeepalive();
+						if (msg.room) this.apply(msg.room, []);
 						if (timer) clearTimeout(timer);
 						timer = null;
 						resolve(this._self);
@@ -411,6 +413,11 @@ export class WsLobby extends BaseLobby implements INetLobby {
 		this.relay(to, ch, data, mode);
 	}
 
+	/** One step of a handover to one member, past a server that does not look inside. */
+	signalHandover(to: PeerId, m: HandoverMsg): void {
+		this.sendText({ t: 'sig', to, sig: { k: 'host', m } });
+	}
+
 	private relay(to: SendTarget, ch: Channel, data: Uint8Array, mode: SendMode): void {
 		if (this.ws?.readyState !== 1) return;
 		this.ws.send(encodeData(to, ch, mode, data));
@@ -443,6 +450,7 @@ export class WsLobby extends BaseLobby implements INetLobby {
 				// Ignored outright when there is no mesh — a peer that offered us a direct path we
 				// cannot take will time out and relay to us instead, which is the correct outcome and
 				// needs no reply.
+				if (msg.sig.k === 'host') return this.opts.onHandover?.(msg.from, msg.sig.m);
 				return this.mesh?.onSignal(msg.from, msg.sig);
 			case 'err':
 				return this.emitError({ code: msg.code, message: msg.message, peer: msg.peer, fatal: msg.fatal });
@@ -546,6 +554,8 @@ export type WsLobbyOpts = {
 	socket?: () => LobbySocket;
 	/** Ask the hub for this peer id. Granted only by a hub run with `clientIds`. */
 	peerId?: string;
+	/** What `P2pLobby` members say to each other while the room changes hands. */
+	onHandover?: (from: PeerId, m: HandoverMsg) => void;
 	avatarUrl?: string;
 	requestTimeoutMs?: number;
 	/**
