@@ -63,6 +63,15 @@ export interface MatchGame<Config extends MatchConfigShape, Input> {
 	 * checkpoint carrying this lets the mismatch be named instead of debugged.
 	 */
 	modelHash?(): string;
+	/**
+	 * Optional: rollback's guess for a seat whose input has not arrived, `framesAhead` frames past
+	 * the last one that did. Defaults to that last input again. Worth giving for an input with a
+	 * one-frame part: a button that means "pressed this frame" should not be guessed pressed twice.
+	 * A guess only affects what is shown until the real input is in, so machines may differ in it.
+	 */
+	predictInput?(last: Input | undefined, framesAhead: number): Input;
+	/** Optional: whether a guess was right. Defaults to comparing the inputs as JSON. */
+	inputsEqual?(a: Input, b: Input): boolean;
 	/** Optional: one input as short text for stuck reports and an observer's packet view. */
 	describeInput?(input: Input): string;
 }

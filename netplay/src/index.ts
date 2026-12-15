@@ -16,6 +16,7 @@ export {
 	type MatchSessionOpts,
 	type PauseInfo,
 	type PeerLostReason,
+	type PeerStats,
 	type SessionStage,
 } from './matchSession';
 export { RollbackDriver, type TickedState } from './rollbackDriver';
@@ -29,6 +30,7 @@ export {
 export {
 	autoTuning,
 	INPUT_DELAY,
+	INTERRUPTED_MS,
 	MAX_TUNING_FRAMES,
 	PAUSE_SYNC_RETRY_MS,
 	PEER_TIMEOUT_MS,

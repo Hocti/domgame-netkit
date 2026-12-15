@@ -170,6 +170,7 @@ export class ServerHub {
 					name,
 					remote,
 					frozen: false,
+					away: false,
 					since: now,
 					lastSeen: now,
 					friends,
@@ -222,12 +223,12 @@ export class ServerHub {
 				const c = this.conns.get(id);
 				if (c) c.lastSeen = Date.now();
 			},
-			close: () => {
+			close: (why) => {
 				if (!id) return;
 				const gone = id;
 				id = null;
 				this.conns.delete(gone);
-				this.route(gone, this.dir.removePeer(gone, 'quit'));
+				this.route(gone, this.dir.removePeer(gone, why ?? 'quit'));
 				this.impair.forget(gone);
 			},
 		});
@@ -243,7 +244,7 @@ export class ServerHub {
 	 * they connect ({@link attach} with `as`); who has not by `graceMs` has left.
 	 */
 	restore(snapshot: RoomSnapshot, hostId: PeerId, graceMs: number): void {
-		this.dir.restore(snapshot, this.opts.roomId?.() ?? snapshot.id, hostId);
+		this.dir.restore(snapshot, hostId);
 		for (const m of snapshot.members) this.kept.set(m.id, []);
 		this.keptTimer = setTimeout(() => {
 			for (const id of [...this.kept.keys()]) {
@@ -260,6 +261,27 @@ export class ServerHub {
 
 	get connected(): number {
 		return this.conns.size;
+	}
+
+	socketOf(id: PeerId): WsLike | undefined {
+		return this.conns.get(id)?.ws;
+	}
+
+	/**
+	 * Tell the rest of the room that the member on this connection is out of contact, or back. How
+	 * long they may stay away is the caller's to judge meanwhile.
+	 */
+	note(ws: WsLike, state: 'unstable' | 'connected'): void {
+		const conn = [...this.conns.values()].find((c) => c.ws === ws);
+		if (!conn) return;
+		const { id } = conn;
+		conn.away = state === 'unstable';
+		conn.lastSeen = Date.now();
+		for (const room of this.dir.roomIds()) {
+			const { members } = this.dir.detail(room);
+			if (!members.some((m) => m.id === id)) continue;
+			for (const m of members) if (m.id !== id) this.reply(m.id, { t: 'ev', ev: 'peerState', id, state });
+		}
 	}
 
 	/** Peers currently connected, for the control page. */
@@ -366,7 +388,7 @@ export class ServerHub {
 	reapIdle(now = Date.now()): PeerId[] {
 		const stale: PeerId[] = [];
 		for (const c of this.conns.values()) {
-			if (now - c.lastSeen > this.idleTimeoutMs) stale.push(c.id);
+			if (!c.away && now - c.lastSeen > this.idleTimeoutMs) stale.push(c.id);
 		}
 		for (const id of stale) this.kill(id);
 		return stale;
@@ -615,6 +637,8 @@ type Conn = {
 	frozen: boolean;
 	since: number;
 	lastSeen: number;
+	/** Out of contact, by {@link ServerHub.note}: not reaped. */
+	away: boolean;
 	/** Dev-server make-believe friend list — see the note on `C2S['hello']`. */
 	friends: PeerId[];
 };

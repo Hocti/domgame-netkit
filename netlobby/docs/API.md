@@ -8,10 +8,13 @@ optional WebRTC fast lane. Server entry points create/close the relay without fo
 channels, and an injected `Rendezvous` (room list + one offer/answer exchange; `@domgame-netkit/netsignal`'s
 `SignalClient`) is the only server. There the host leaving closes the room, unless
 it first awaits `transferHost(id)`: that moves the room (members and their data, password, bans) to
-the other member's page under a new room id, or rejects with nothing changed: `peer_unreachable`
+the other member's page under the same room id, or rejects with nothing changed: `peer_unreachable`
 with `peer` naming who the next host cannot reach, `no_answer`, `no_such_peer` (they left). Members
 see one `hostChanged` and no leave or join. Do it between matches: messages sent while the members
 move may be lost.
+
+`createRoom({ visibility: 'private' })` keeps a room off every list; `joinRoom(id)` still enters it.
+`visibility` reads it back for the room this machine runs, else null. (`'friends'` is treated as private.)
 
 `P2pLobbyOpts.rendezvous` is optional. Without it `caps.listRooms` is false and rooms are entered by
 invite: `createInvite()` → `{ code, cancel }`, `answerInvite(text)` → `{ code, hostName, joined }`,
@@ -25,7 +28,7 @@ never replied, nothing is known about the path), `bad_invite`, `wrong_game`, `in
 
 `caps.passwords` / `caps.bans` say whether the transport itself keeps a room's join password
 (`createRoom({ password })`, `joinRoom(id, { password })`, refusal `wrong_password`, visible only as
-`RoomBrief.locked`) and enforces `kick(id, reason, { ban: true })` across reconnects (refusal
+`RoomBrief.locked`; `too_many_tries` after too many wrong ones, where guesses are limited) and enforces `kick(id, reason, { ban: true })` across reconnects (refusal
 `banned`, keyed on `WsLobbyOpts.identityToken`). Where false, the game keeps its own in room data.
 
 Snapshot state is updated before its corresponding event. Methods reject `NetError`; asynchronous

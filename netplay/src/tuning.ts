@@ -54,6 +54,18 @@ export const PULSE_LEAD = 60;
  */
 export const PEER_TIMEOUT_MS = PULSE_MS * 2 + 2000;
 
+/** How often each machine measures every other one, on the reliable channel. **tuning** */
+export const PROBE_MS = 1000;
+
+/** How long a machine may be silent before players are told: two probes, and every input packet. */
+export const INTERRUPTED_MS = 2000;
+
+/**
+ * A stall with a seated machine silent for this long is waiting for that machine's network. A
+ * resync would not reach it, and would cost everybody a jump over rows that are only late.
+ */
+export const STALL_SILENT_MS = 1000;
+
 /**
  * The same question, asked far more patiently, before the match is `running` — see
  * `MatchSession.checkLiveness`.

@@ -36,10 +36,16 @@ import { decodeFast, encodeFast, type RtcSignal } from '../ws/protocol';
  * less race, and `channel.readyState` is meaningful on both sides from the start.
  */
 export class RtcMesh {
-	private readonly opts: Required<Pick<RtcMeshOpts, 'connectTimeoutMs' | 'retryMs' | 'maxRetries' | 'maxQueuedBytes'>> &
+	private readonly opts: Required<
+		Pick<RtcMeshOpts, 'connectTimeoutMs' | 'retryMs' | 'maxRetries' | 'maxQueuedBytes' | 'disconnectGraceMs'>
+	> &
 		RtcMeshOpts;
 	private readonly links = new Map<PeerId, Link>();
 	private disposed = false;
+	/** The network is back, possibly another one: what could not be reached before may be now. */
+	private readonly onOnline = (): void => {
+		for (const [id, link] of [...this.links]) if (link.state === 'none' && !link.pc) this.begin(id);
+	};
 
 	constructor(opts: RtcMeshOpts) {
 		// Defaults last and read through `??`, not a spread of `opts` over them: a caller forwarding
@@ -51,7 +57,9 @@ export class RtcMesh {
 			retryMs: opts.retryMs ?? 20_000,
 			maxRetries: opts.maxRetries ?? 2,
 			maxQueuedBytes: opts.maxQueuedBytes ?? 64 * 1024,
+			disconnectGraceMs: opts.disconnectGraceMs ?? 4_000,
 		};
+		if (typeof addEventListener === 'function') addEventListener('online', this.onOnline);
 	}
 
 	/**
@@ -76,6 +84,10 @@ export class RtcMesh {
 	/** `'rtc'` only once the channel is actually open — never optimistically. */
 	linkOf(id: PeerId): RtcLink {
 		return this.links.get(id)?.state ?? 'none';
+	}
+
+	connectionOf(id: PeerId): RTCPeerConnection | undefined {
+		return this.links.get(id)?.pc;
 	}
 
 	/** Every peer currently reachable directly. */
@@ -114,6 +126,7 @@ export class RtcMesh {
 	dispose(): void {
 		if (this.disposed) return;
 		this.disposed = true;
+		if (typeof removeEventListener === 'function') removeEventListener('online', this.onOnline);
 		for (const id of [...this.links.keys()]) this.drop(id, true);
 	}
 
@@ -149,6 +162,7 @@ export class RtcMesh {
 			clearTimeout(link.timer);
 			link.timer = undefined;
 			link.state = 'rtc';
+			link.openedAt = Date.now();
 			this.report(peer, 'rtc');
 		};
 		// Both mean the same thing to us: the fast lane is gone, go back to the slow one.
@@ -167,7 +181,20 @@ export class RtcMesh {
 		};
 		pc.onconnectionstatechange = () => {
 			if (this.links.get(peer) !== link) return;
-			if (pc.connectionState === 'failed' || pc.connectionState === 'closed') this.lost(peer, link);
+			const state = pc.connectionState;
+			if (state === 'failed' || state === 'closed') this.lost(peer, link);
+			else if (state === 'disconnected' && link.state === 'rtc') {
+				// The channel still says it is open, and everything put on it now may go nowhere. The
+				// caller's slow lane carries on while ICE looks for the path again.
+				link.state = 'connecting';
+				link.timer = setTimeout(() => this.lost(peer, link), this.opts.disconnectGraceMs);
+				this.report(peer, 'connecting');
+			} else if (state === 'connected' && link.openedAt && link.state === 'connecting') {
+				clearTimeout(link.timer);
+				link.timer = undefined;
+				link.state = 'rtc';
+				this.report(peer, 'rtc');
+			}
 		};
 
 		// The deadline is the honest part of this class. ICE can sit in `checking` for a very long
@@ -210,10 +237,14 @@ export class RtcMesh {
 		// An offer may arrive before our own snapshot names the sender — the two travel by different
 		// routes. Accept it: the room will confirm them a moment later, and refusing here would cost
 		// the whole handshake for a race that resolves itself.
-		if (sig.k === 'offer' && (!link || !link.pc)) {
+		//
+		// A second offer is a new attempt by a peer that has already lost the connection this end
+		// still believes in. It belongs to a connection of its own.
+		if (sig.k === 'offer' && !this.isOfferer(from) && (!link?.pc || link.described)) {
 			// Carry the attempt count over. Otherwise a peer we have already given up on twice gets a
 			// fresh budget every time the far end re-offers, and two machines can keep restarting a
 			// handshake that is never going to complete.
+			if (link) this.teardown(link);
 			this.begin(from, link?.attempt ?? 0);
 			link = this.links.get(from);
 		}
@@ -226,6 +257,7 @@ export class RtcMesh {
 				// previous attempt. Answering it would install a description belonging to a dead
 				// connection.
 				if (this.isOfferer(from)) return;
+				link.described = true;
 				await pc.setRemoteDescription({ type: 'offer', sdp: sig.sdp });
 				if (this.links.get(from) !== link) return;
 				const answer = await pc.createAnswer();
@@ -243,7 +275,7 @@ export class RtcMesh {
 				// Candidates routinely overtake the description that must be in place before they can
 				// be added. Holding them costs a few objects; dropping them costs the connection.
 				if (!pc.remoteDescription) link.pending.push(sig.cand);
-				else await pc.addIceCandidate(sig.cand);
+				else await pc.addIceCandidate(sig.cand).catch(() => {});
 			}
 		} catch {
 			this.lost(from, link);
@@ -251,32 +283,32 @@ export class RtcMesh {
 	}
 
 	private async flushPending(link: Link): Promise<void> {
-		const queued = link.pending.splice(0);
-		for (const c of queued) {
-			try {
-				await link.pc!.addIceCandidate(c);
-			} catch {
-				// One unusable candidate is normal; the connection lives or dies on the others.
-			}
-		}
+		// One unusable candidate is normal; the connection lives or dies on the others.
+		for (const c of link.pending.splice(0)) await link.pc?.addIceCandidate(c).catch(() => {});
 	}
 
 	/** The fast lane for this peer is gone. Fall back now, and maybe try again later. */
 	private lost(peer: PeerId, link: Link): void {
 		if (this.links.get(peer) !== link) return;
-		const attempt = link.attempt;
+		// A path that worked for a while proves there is one, so losing it is worth trying again at
+		// once and is no mark against the peer.
+		const proven = link.openedAt !== undefined && Date.now() - link.openedAt >= PROVEN_MS;
+		const attempt = proven ? -1 : link.attempt;
 		this.teardown(link);
-		this.links.set(peer, { state: 'none', attempt, pending: [] });
+		this.links.set(peer, { state: 'none', attempt: Math.max(0, attempt), pending: [] });
 		this.report(peer, 'none');
 
 		if (this.disposed || attempt >= this.opts.maxRetries || this.opts.retryMs <= 0) return;
 		// Spaced out on purpose: a peer that failed once usually fails for a structural reason (a
 		// NAT that will not open), and hammering it burns CPU on both machines mid-match for a path
 		// that is not going to appear.
-		const t = setTimeout(() => {
-			const cur = this.links.get(peer);
-			if (!this.disposed && cur && cur.state === 'none' && !cur.pc) this.begin(peer, attempt + 1);
-		}, this.opts.retryMs);
+		const t = setTimeout(
+			() => {
+				const cur = this.links.get(peer);
+				if (!this.disposed && cur && cur.state === 'none' && !cur.pc) this.begin(peer, attempt + 1);
+			},
+			proven ? Math.min(REGAIN_MS, this.opts.retryMs) : this.opts.retryMs
+		);
 		(t as { unref?: () => void }).unref?.();
 	}
 
@@ -330,6 +362,11 @@ export class RtcMesh {
 const CHANNEL_LABEL = 'fast';
 const CHANNEL_ID = 0;
 
+/** How long a path has to have held to count as one that works between these two machines. */
+const PROVEN_MS = 10_000;
+/** How soon a path that worked is looked for again. */
+const REGAIN_MS = 1_000;
+
 /**
  * `'connecting'` is worth distinguishing from `'none'` for a diagnostics overlay: "still trying"
  * and "gave up, on the relay" look identical from the game's side and are very different to a
@@ -352,6 +389,11 @@ export type RtcMeshOpts = {
 	maxRetries?: number;
 	/** Drop rather than queue once the channel is this far behind. Default 64 KiB. */
 	maxQueuedBytes?: number;
+	/**
+	 * How long an open path may stay `disconnected` before it is rebuilt. Default 4 s. The relay
+	 * carries its traffic from the first moment.
+	 */
+	disconnectGraceMs?: number;
 	factory?: RtcFactory;
 
 	/** Put this blob in front of `to`, by whatever means the owner has. */
@@ -369,4 +411,8 @@ type Link = {
 	pending: RTCIceCandidateInit[];
 	/** Which attempt this is, so a peer cannot retry forever. */
 	attempt: number;
+	/** When the channel opened, once it has. */
+	openedAt?: number;
+	/** The far end's offer is in: another one is another connection's. */
+	described?: boolean;
 };

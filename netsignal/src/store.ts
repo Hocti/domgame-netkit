@@ -26,6 +26,9 @@ export interface SignalStore {
 	putAnswer(room: RoomId, offer: string, answer: Answer, ttlMs: number): Promise<void>;
 	/** Removes and returns the answer, or null when the host has not replied yet. */
 	takeAnswer(room: RoomId, offer: string): Promise<Answer | null>;
+	/** Adds one under `key` and answers how many there are. All are forgotten `windowMs` after the first. */
+	countTry(key: string, windowMs: number): Promise<number>;
+	forgetTries(key: string): Promise<void>;
 }
 
 export class MemoryStore implements SignalStore {
@@ -33,6 +36,7 @@ export class MemoryStore implements SignalStore {
 	private readonly rooms = new Map<RoomId, StoredRoom>();
 	private readonly boxes = new Map<RoomId, { offers: QueuedOffer[]; expires: number }>();
 	private readonly answers = new Map<string, { answer: Answer; expires: number }>();
+	private readonly tries = new Map<string, { n: number; expires: number }>();
 	private readonly now: () => number;
 
 	/** `now` must be the clock that stamped `expires`. */
@@ -45,6 +49,7 @@ export class MemoryStore implements SignalStore {
 		for (const [id, r] of this.rooms) if (r.expires <= now) this.rooms.delete(id);
 		for (const [id, b] of this.boxes) if (b.expires <= now) this.boxes.delete(id);
 		for (const [k, a] of this.answers) if (a.expires <= now) this.answers.delete(k);
+		for (const [k, c] of this.tries) if (c.expires <= now) this.tries.delete(k);
 	}
 
 	async putRoom(room: StoredRoom): Promise<void> {
@@ -99,6 +104,18 @@ export class MemoryStore implements SignalStore {
 		const a = this.answers.get(key);
 		this.answers.delete(key);
 		return a && a.expires > this.now() ? a.answer : null;
+	}
+
+	async countTry(key: string, windowMs: number): Promise<number> {
+		this.sweep();
+		const c = this.tries.get(key) ?? { n: 0, expires: this.now() + windowMs };
+		c.n++;
+		this.tries.set(key, c);
+		return c.n;
+	}
+
+	async forgetTries(key: string): Promise<void> {
+		this.tries.delete(key);
 	}
 }
 
@@ -205,6 +222,15 @@ export class RedisStore implements SignalStore {
 	async takeAnswer(room: RoomId, offer: string): Promise<Answer | null> {
 		return parse<Answer>(await this.call('GETDEL', this.answer(room, offer)));
 	}
+
+	async countTry(key: string, windowMs: number): Promise<number> {
+		await this.call('SET', `${this.prefix}try:${key}`, 0, 'PX', windowMs, 'NX');
+		return Number(await this.call('INCR', `${this.prefix}try:${key}`));
+	}
+
+	async forgetTries(key: string): Promise<void> {
+		await this.call('DEL', `${this.prefix}try:${key}`);
+	}
 }
 
 function parse<T>(raw: unknown): T | null {
@@ -235,20 +261,29 @@ export function upstashCall(url: string, token: string, fetchFn: typeof fetch = 
  */
 export type SqlCall = (query: string, params: readonly (string | number)[]) => Promise<(string | null)[][]>;
 
-/** The tables `PostgresStore` reads, one statement each. Run once per database (`migratePostgres`). */
-export function postgresSchema(prefix = 'netsignal_'): string[] {
-	const p = checkedPrefix(prefix);
+/** The tables `PostgresStore` reads, one statement each. */
+function postgresSchema(p: string): string[] {
 	return [
 		`CREATE TABLE IF NOT EXISTS ${p}rooms (id text PRIMARY KEY, game text NOT NULL, body text NOT NULL, expires bigint NOT NULL)`,
 		`CREATE INDEX IF NOT EXISTS ${p}rooms_game ON ${p}rooms (game, expires)`,
 		`CREATE TABLE IF NOT EXISTS ${p}offers (seq bigserial PRIMARY KEY, room text NOT NULL, body text NOT NULL, expires bigint NOT NULL)`,
 		`CREATE INDEX IF NOT EXISTS ${p}offers_room ON ${p}offers (room, seq)`,
 		`CREATE TABLE IF NOT EXISTS ${p}answers (room text NOT NULL, offer text NOT NULL, body text NOT NULL, expires bigint NOT NULL, PRIMARY KEY (room, offer))`,
+		`CREATE TABLE IF NOT EXISTS ${p}tries (key text PRIMARY KEY, n integer NOT NULL, expires bigint NOT NULL)`,
 	];
 }
 
-export async function migratePostgres(sql: SqlCall, prefix = 'netsignal_'): Promise<void> {
-	for (const statement of postgresSchema(prefix)) await sql(statement, []);
+/** `sql`, making the tables when the first statement to need one finds it missing. */
+function withTables(sql: SqlCall, prefix: string): SqlCall {
+	return async (query, params) => {
+		try {
+			return await sql(query, params);
+		} catch (err) {
+			if (!/relation .* does not exist/.test(String(err))) throw err;
+		}
+		for (const statement of postgresSchema(prefix)) await sql(statement, []);
+		return sql(query, params);
+	};
 }
 
 function checkedPrefix(prefix: string): string {
@@ -260,7 +295,7 @@ function checkedPrefix(prefix: string): string {
 /**
  * Rooms, mailbox offers and answers as rows stamped with the rendezvous' own expiry. Every read
  * filters on it; writes sweep what has expired as they go, since nothing else ever would. Each
- * method is one statement — one round trip.
+ * method is one statement — one round trip. The tables are made on first use.
  */
 export class PostgresStore implements SignalStore {
 	readonly shared = true;
@@ -269,14 +304,16 @@ export class PostgresStore implements SignalStore {
 	private readonly rooms: string;
 	private readonly offers: string;
 	private readonly answers: string;
+	private readonly tries: string;
 
 	constructor(sql: SqlCall, opts: { prefix?: string; now?: () => number } = {}) {
-		this.sql = sql;
 		this.now = opts.now ?? Date.now;
 		const p = checkedPrefix(opts.prefix ?? 'netsignal_');
+		this.sql = withTables(sql, p);
 		this.rooms = `${p}rooms`;
 		this.offers = `${p}offers`;
 		this.answers = `${p}answers`;
+		this.tries = `${p}tries`;
 	}
 
 	async putRoom(room: StoredRoom): Promise<void> {
@@ -362,6 +399,24 @@ export class PostgresStore implements SignalStore {
 		);
 		const row = rows[0];
 		return row && Number(row[1]) > this.now() ? parse<Answer>(row[0]) : null;
+	}
+
+	async countTry(key: string, windowMs: number): Promise<number> {
+		const now = this.now();
+		const rows = await this.sql(
+			`WITH swept AS (DELETE FROM ${this.tries} WHERE expires <= $2 AND key <> $1)
+			INSERT INTO ${this.tries} AS t (key, n, expires) VALUES ($1, 1, $3)
+			ON CONFLICT (key) DO UPDATE SET
+				n = CASE WHEN t.expires <= $2 THEN 1 ELSE t.n + 1 END,
+				expires = CASE WHEN t.expires <= $2 THEN EXCLUDED.expires ELSE t.expires END
+			RETURNING n`,
+			[key, now, now + windowMs]
+		);
+		return Number(rows[0]?.[0]) || 1;
+	}
+
+	async forgetTries(key: string): Promise<void> {
+		await this.sql(`DELETE FROM ${this.tries} WHERE key = $1`, [key]);
 	}
 }
 

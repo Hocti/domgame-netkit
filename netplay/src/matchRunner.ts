@@ -46,6 +46,15 @@ const MAX_TICK_SECONDS = 0.25;
 const MAX_STALL_CATCHUP_FRAMES = 4;
 
 /**
+ * A machine that only watches holds nobody up, so nobody waits for it when it loses time: it stays
+ * behind for the rest of the match. Once it is this far behind what has arrived, it runs faster.
+ */
+const WATCH_BEHIND_FRAMES = 30;
+/** One extra frame a tick for every this many it is behind, so the last of it is hardly seen. */
+const WATCH_FRAMES_PER_EXTRA = 60;
+const MAX_WATCH_EXTRA_FRAMES = 8;
+
+/**
  * How many confirmed frames are kept so a late checkpoint can still be compared — see
  * {@link MatchRunner.confirmedStates}. Two seconds at 60 Hz, which is far more round trip than a
  * playable match has, and a generous multiple of the host's 180-frame checkpoint interval.
@@ -307,7 +316,7 @@ export class MatchRunner<
 		// rather than left to fill, or turning stepping off would repay every second spent stopped
 		// as a second of fast-forward.
 		if (this.stepMode) this.acc = 0;
-		else this.acc += dt;
+		else this.acc += dt + this.watchCatchUp() * this.step;
 
 		while (this.stepMode ? this.stepCredit > 0 : this.acc >= this.step) {
 			// Give a lead back, a frame at a time: this machine is running ahead of somebody and is
@@ -373,6 +382,15 @@ export class MatchRunner<
 		const maxCatchUp = this.step * MAX_STALL_CATCHUP_FRAMES;
 		if (this.acc > maxCatchUp) this.acc = maxCatchUp;
 		return 'running';
+	}
+
+	/** Extra frames this tick owes for a watcher that has fallen behind. */
+	private watchCatchUp(): number {
+		const { session } = this;
+		if (!session || session.ownedSeats.length > 0) return 0;
+		const behind = session.framesReady - session.inputDelay;
+		if (behind < WATCH_BEHIND_FRAMES) return 0;
+		return Math.min(MAX_WATCH_EXTRA_FRAMES, Math.ceil(behind / WATCH_FRAMES_PER_EXTRA));
 	}
 
 	/** Measure the wait (observer), and let the session break it if it never ends by itself. */

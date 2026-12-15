@@ -17,9 +17,12 @@ src/ws/             wire protocol + WsLobby client (relay, plus the optional RTC
 src/hub/            ServerHub (the room server over any message socket) + WsLike. No node in it:
                     a browser runs it too
 src/p2p/            P2pLobby — the host's page runs the hub, players reach it over data channels;
-                    sockets.ts adapts a channel (and an in-page pipe) to both ends;
+                    pipe.ts frames messages over a channel, counted so they survive a new one;
+                    line.ts is one player's connection across the channels that carry it;
+                    sockets.ts adapts a pipe (and an in-page pair) to both ends;
                     invite.ts is the handshake as text, for players who carry it themselves;
                     handover.ts hands the room to another member's page
+src/rtc/path.ts     how a peer is reached: direct or relayed, and the browser's RTT
 src/rtc/turn.ts     a player's own TURN server: its ICE entry, and whether it answers
 server/             create.ts is the server as a library; main.ts is the CLI over it
                     wsframe (node) | bunws (bun) | control.html
@@ -57,9 +60,10 @@ test/conformance.ts ONE suite, run against every adapter
 9. **A hub in a page must never wait on a timer to deliver.** A hidden tab's timers run once a
    second, so `RealClock.at(0, …)` is a microtask, not `setTimeout(0)`. Anything added to the
    hub's delivery path keeps to that, or a host who alt-tabs holds every packet they relay.
-10. **A data channel does not say when its far end dies.** A killed tab sends nothing; the browser
-    calls the connection `failed` half a minute later. `P2pLobby.watch` gives up after a few
-    seconds of `disconnected` instead. Do not replace it with a wait for `failed`.
+10. **A data channel does not say when its far end dies.** Measured in Chrome: closing a tab or
+    navigating away sends nothing. The far end goes `disconnected` after 5–6 s and `failed` 10 s
+    later, **with the channel still `open`**. So `P2pLobby` closes its connections on `pagehide`,
+    which the far end hears at once, and `Line` gives up on `disconnected` after a grace.
 11. **A guest who waits for its reply to be carried back must keep sending.** Chrome gives up on the
     host's addresses after about 18 s, and a router closes the hole with it. Adding the same
     candidate again does nothing: only one with a **new foundation** is tried afresh, which is
@@ -68,9 +72,16 @@ test/conformance.ts ONE suite, run against every adapter
     not a missing path (no answer, a refusal, a cancelled join) must have its own code.
 13. **A handover changes nothing until it is known to work.** The next host connects to every member
     through the old room first; only then does the room move, in one step (`p2p/handover.ts`). Two
-    orderings hold it together: the next host runs the room *before* it tells anyone to come over,
+    orderings hold it together: the next host runs the room _before_ it tells anyone to come over,
     and the old host keeps its hub until everyone has gone. `restore` keeps a place for each member,
-    so nobody sees a leave or a join.
+    so nobody sees a leave or a join. The listing goes with the room: the old host `release`s it, the
+    next one `adopt`s it, and the room's id, which players have shared as a link, stays good.
+
+14. **Silence and a close are different things.** A closed channel is a player who left; a silent one
+    is a network that failed, and only that is worth resuming (`p2p/line.ts`). The exception is a
+    channel closed while its replacement is on the way: the far end changed over first.
+15. **Anything that judges a guest by their first connection is wrong once there can be a second.**
+    Timers and lookups go through `Line`, never through the `pc` and `channel` a link began with.
 
 ## Rules
 
@@ -80,7 +91,8 @@ test/conformance.ts ONE suite, run against every adapter
   `Rng`, so a bad case is replayable from its seed.
 - **Room rules live only in `RoomDirectory`.** If a behaviour differs between loopback and the
   WebSocket server, that is a bug in one of the transports, not a feature.
-- **A room password never leaves `RoomDirectory`.** Not into `view()`/`brief()` (they say
+- **A room password reaches nobody who could show it.** The rendezvous and the next host
+  get it, to ask for it themselves. Nobody else does: not into `view()`/`brief()` (they say
   `locked`), not into an event, not into an error message, not into `ServerHub.snapshot()` (the
   control page is a client too). `test/ws.test.ts` reads every raw frame to hold that line.
 - **A ban is keyed on `DirPeer.banKey`, never on the peer id alone.** On WebSocket every
@@ -95,13 +107,14 @@ test/conformance.ts ONE suite, run against every adapter
   behind a symmetric NAT are _expected_ to fall back to the relay. Nothing about that reaches the
   game — not an `error` event, not a cap change. `test/rtc.test.ts` asserts the silence.
 - **`test/fakeRtc.ts`, not a real `RTCPeerConnection`.** The suite runs headless in node. What the
-  fake is for is `block()` (this pair never connects) and `cut()` (an open channel dies), because
-  those are the two cases a happy-path mock would never produce and a player will.
+  fake is for is `block()` (this pair never connects), `cut()` (an open channel dies) and
+  `stall()` / `heal()` (it goes silent, and comes back), because a happy-path mock would never
+  produce them and a player will.
 
 ## Commands
 
 ```bash
-pnpm test            # 197 tests: conformance ×7 worlds, rtc fallback, p2p, impairment, framing, clock
+pnpm test            # conformance ×7 worlds, rtc fallback, p2p, resuming, impairment, framing, clock
 pnpm serve           # dev server (node)      → http://localhost:8787/ control page
 pnpm serve:bun       # dev server (bun)
 pnpm build           # dist/netlobby.mjs + .iife.js + dist/server.{mjs,cjs} + dist/types

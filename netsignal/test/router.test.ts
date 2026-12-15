@@ -16,12 +16,12 @@ const ROOM = {
 function world(opts: RouterOpts = {}) {
 	let t = 1_000_000;
 	const route = makeRouter({ now: () => t, requestsPerMinute: 0, ...opts });
-	const call = async <T>(method: string, url: string, body?: unknown): Promise<{ status: number; body: T }> => {
+	const call = async <T>(method: string, url: string, body?: unknown, remote = 'a'): Promise<{ status: number; body: T }> => {
 		const reply = (await route({
 			method,
 			url,
 			body: body === undefined ? '' : JSON.stringify(body),
-			remote: 'a',
+			remote,
 		}))!;
 		return { status: reply.status, body: JSON.parse(reply.body) as T };
 	};
@@ -77,6 +77,9 @@ describe('router', () => {
 			answer: { sdp: 'ANSWER' },
 		});
 		expect((await w.call<AnswerRes>('GET', path)).body.answer).toEqual({ sdp: 'ANSWER' });
+		// The player may not have received that reply, so it is there to be read again for a while.
+		expect((await w.call<AnswerRes>('GET', path)).body.answer).toEqual({ sdp: 'ANSWER' });
+		w.advance(16_000);
 		expect((await w.call<AnswerRes>('GET', path)).body.answer).toBeNull();
 	});
 
@@ -149,5 +152,71 @@ describe('router', () => {
 			ok: false,
 			store: 'memory',
 		});
+	});
+
+	const LOCKED = { ...ROOM, password: 'hunter2' };
+	const joinWith = (w: ReturnType<typeof world>, id: string, password?: string, remote?: string) =>
+		w.call<{ offer?: string; error?: { code: string } }>(
+			'POST',
+			'/api/join',
+			{ game: 'g', id, name: 'bob', sdp: 'offer', password },
+			remote
+		);
+
+	it('passes nothing to the host before the password is right, and shows nobody what it is', async () => {
+		const w = world();
+		const host = (await w.call<HostRes>('POST', '/api/host', { game: 'g', room: LOCKED })).body;
+		const list = (await w.call<RoomsRes>('GET', '/api/rooms?game=g')).body;
+		expect(list.rooms[0]?.locked).toBe(true);
+		expect(Object.keys(list.rooms[0]!)).not.toEqual(expect.arrayContaining(['lock']));
+		expect(JSON.stringify(list)).not.toContain('hunter2');
+
+		const offers = async () =>
+			(await w.call<HostRes>('POST', '/api/host', { game: 'g', secret: host.secret })).body.offers;
+		expect((await joinWith(w, host.id)).body.error?.code).toBe('wrong_password');
+		expect((await joinWith(w, host.id, 'guess')).body.error?.code).toBe('wrong_password');
+		expect(await offers()).toEqual([]);
+		expect((await joinWith(w, host.id, 'hunter2')).status).toBe(200);
+		expect(await offers()).toHaveLength(1);
+	});
+
+	it('asks nobody for the password of a room that takes nobody', async () => {
+		const w = world();
+		for (const [room, why] of [
+			[{ ...LOCKED, joinable: false }, 'room_locked'],
+			[{ ...LOCKED, joinable: false, players: LOCKED.maxPlayers }, 'room_full'],
+		] as const) {
+			const { id } = (await w.call<HostRes>('POST', '/api/host', { game: 'g', room })).body;
+			expect((await joinWith(w, id)).body.error).toMatchObject({ code: 'refused', message: why });
+			expect((await joinWith(w, id, 'guess')).body.error).toMatchObject({ code: 'refused', message: why });
+			expect((await joinWith(w, id, 'hunter2')).status).toBe(200);
+		}
+	});
+
+	it('stops an address that keeps guessing, even once it guesses right, and nobody else', async () => {
+		const w = world();
+		const { id } = (await w.call<HostRes>('POST', '/api/host', { game: 'g', room: LOCKED })).body;
+		// Asking without a password is not a guess.
+		for (let i = 0; i < 10; i++) await joinWith(w, id);
+		for (let i = 0; i < 5; i++) expect((await joinWith(w, id, `${i}`)).body.error?.code).toBe('wrong_password');
+		expect((await joinWith(w, id, 'hunter2')).body.error?.code).toBe('too_many_tries');
+		expect((await joinWith(w, id, 'hunter2', 'b')).status).toBe(200);
+	});
+
+	it('stops everybody once many addresses guess, and lets them try again later', async () => {
+		const w = world({ maxRoomTries: 3, triesMs: 60_000 });
+		const { id } = (await w.call<HostRes>('POST', '/api/host', { game: 'g', room: LOCKED })).body;
+		// One customer's IPv6 addresses are one address.
+		for (let i = 0; i < 6; i++) await joinWith(w, id, 'x', `2001:db8:1:1::${i}`);
+		expect((await joinWith(w, id, 'hunter2', 'b')).body.error?.code).toBe('too_many_tries');
+		w.advance(60_000);
+		expect((await joinWith(w, id, 'hunter2', 'b')).status).toBe(200);
+	});
+
+	it('keeps a private room out of the list and open to whoever knows its id', async () => {
+		const w = world();
+		const { id } = (await w.call<HostRes>('POST', '/api/host', { game: 'g', room: { ...ROOM, private: true } })).body;
+		expect((await w.call<RoomsRes>('GET', '/api/rooms?game=g')).body.rooms).toEqual([]);
+		expect((await joinWith(w, id)).status).toBe(200);
 	});
 });

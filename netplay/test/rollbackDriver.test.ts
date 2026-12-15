@@ -37,6 +37,37 @@ describe('RollbackDriver P0 lifecycle', () => {
 		expect(result).toEqual(reference.fullState);
 	});
 
+	it("guesses with the game's own predictor, and lets the game say whether a guess was right", () => {
+		const asked: [TallyInput | undefined, number][] = [];
+		const rows = new Map<number, (TallyInput | undefined)[]>([[0, [0, 9]]]);
+		const match = {
+			game: {
+				...tallyGame,
+				predictInput: (last: TallyInput | undefined, ahead: number) => (asked.push([last, ahead]), 5),
+				inputsEqual: () => true,
+			},
+			inputDelay: 0,
+			rollbackFrames: 4,
+			ownedSeats: [0],
+			droppedPeers: [],
+			sendLocalInput: (frame: number) => void (rows.get(frame) ?? rows.set(frame, [0, undefined])),
+			forget: vi.fn(),
+			partialRowFor: (row: number) => rows.get(row),
+			seatsForPeer: () => [],
+		} as unknown as TallySession;
+		const game = new Tally(2);
+		const driver = new RollbackDriver<TallyState, TallyInput>(match, game, 2, () => false);
+		for (let i = 0; i < 3; i++) driver.advance([0, 0]);
+		expect(asked).toEqual([
+			[9, 1],
+			[9, 2],
+		]);
+		expect(game.fullState.totals[1]).toBe(9 + 5 + 5);
+		rows.set(1, [0, 7]);
+		driver.advance([0, 0]);
+		expect(driver.stats).toMatchObject({ guessesChecked: 1, guessesWrong: 0, rollbacks: 0 });
+	});
+
 	it('drops every seat of a departed peer so rollback does not stall at its budget', () => {
 		const game = new Tally(2);
 		const rows = new Map<number, (TallyInput | undefined)[]>();

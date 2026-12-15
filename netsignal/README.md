@@ -42,6 +42,24 @@ const rooms = await signal.list();
 const answerSdp = await signal.join(rooms[0].id, offerSdp, { name: 'bob' });
 ```
 
+A request that fails is retried where that is safe: a joining player keeps asking for the answer
+until the offer expires, and a host keeps its room alive with growing pauses while the server is
+away (`onReachable(false)`, then `onReachable(true)`). The room leaves the list when the page closes.
+`hosting.watch(ms)` collects offers quickly for a while, even for a room that takes nobody.
+
+### Passwords, private rooms, links
+
+- **`room.password`**: the server checks it before a player's offer reaches the host. Until it is right,
+  the host never hears of the player and the player gets no description of the host, so neither learns
+  the other's address. A wrong one is `wrong_password`. Five wrong ones from one address (`maxTries`),
+  or a hundred from everybody (`maxRoomTries`), and the room answers `too_many_tries` until ten
+  minutes after the first (`triesMs`). The server keeps a hash of it.
+- **`room.private`**: in no list. Whoever knows its id can join.
+- **`roomLink(pageUrl, id)`**: an address that leads any number of players to the room.
+  `roomInLink(location.href)` reads it back; `readRoomCode(text)` takes a pasted link or bare id.
+- **Another machine can take the room over**: `hosting.release()` on the old one,
+  `signal.adopt(listing, room, handlers)` on the new one. The id, and every link, stays good.
+
 `@domgame-netkit/netlobby`'s `P2pLobby` takes a `SignalClient` as its `rendezvous` and does the WebRTC half:
 the host's page becomes the room server and every player holds a data channel to it.
 
@@ -57,7 +75,7 @@ Serverless functions share no memory between requests, so a deployment needs a s
 one of:
 
 - **Postgres on Neon.** Set `DATABASE_URL` on the project to the database's connection string,
-  and make the tables once: `DATABASE_URL=… pnpm migrate:postgres`. The store speaks Neon's HTTP
+  and the tables are made on first use. The store speaks Neon's HTTP
   SQL endpoint with one `fetch` per call, so it needs no driver.
 - **Redis on Upstash** (Vercel dashboard → Storage → Upstash → Redis, connected to the project).
   It supplies `KV_REST_API_URL` and `KV_REST_API_TOKEN`; `UPSTASH_REDIS_REST_URL` and
@@ -77,7 +95,7 @@ pnpm run deploy      # builds dist/vercel/ and deploys it to the Vercel project 
   some mobile and office networks) cannot connect. The server never relays traffic.
 - **Anyone may list a room.** There are no accounts. A room is owned by whoever holds its secret,
   and its id is a hash of that secret.
-- **A host that vanishes stays listed for up to 90 s.** Joining it fails after the offer times out.
+- **A host that crashes stays listed for up to 90 s.** Joining it fails after the offer times out.
 
 ## API
 
@@ -88,7 +106,7 @@ All under `/api`, JSON, `?v=1`. Errors are `{ "error": { "code", "message" } }`.
 | `GET /rooms` | `game` | `{ rooms, now }` |
 | `POST /host` | `{ game, secret?, room? }` | `{ id, secret, policy, offers }` |
 | `POST /drop` | `{ game, secret }` | `{ ok }` |
-| `POST /join` | `{ game, id, name, sdp }` | `{ offer, policy }` |
+| `POST /join` | `{ game, id, name, sdp, password? }` | `{ offer, policy }` |
 | `POST /answer` | `{ game, secret, offer, answer }` | `{ ok }` |
-| `GET /answer` | `id`, `offer` | `{ answer }` — `null` until the host replied; read once |
+| `GET /answer` | `id`, `offer` | `{ answer }` — `null` until the host replied; stays readable for 15 s after the first read |
 | `GET /health` | | `{ ok, store }` |

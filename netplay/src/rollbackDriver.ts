@@ -51,6 +51,8 @@ export class RollbackDriver<State extends TickedState, Input> {
 			idleInput: this.idle,
 			isCpu,
 			maxRollbackFrames: match.rollbackFrames,
+			predict: match.game.predictInput?.bind(match.game),
+			inputsEqual: match.game.inputsEqual?.bind(match.game),
 		});
 
 		// A live arm is not a new match. The lockstep path has already sampled real input for the

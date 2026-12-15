@@ -15,7 +15,8 @@ export type WsHandlers = {
 	binary?: (b: Uint8Array) => void;
 	/** A pong frame came back — the far end is alive. See {@link WsLike.ping}. */
 	pong?: () => void;
-	close?: () => void;
+	/** `timeout`: it went silent, rather than being closed by the far end. */
+	close?: (why?: 'timeout') => void;
 };
 
 export interface WsLike {
@@ -38,6 +39,6 @@ export interface WsLike {
 	ping?(): void;
 	close(code?: number): void;
 	/** Cut the connection with no close frame — how the control page simulates a crashed client. */
-	destroy(): void;
+	destroy(why?: 'timeout'): void;
 	readonly isClosed: boolean;
 }

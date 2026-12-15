@@ -55,17 +55,31 @@ export class FakeRtcWorld {
 		}
 	}
 
-	/** Peer connections still alive, so a test can assert the mesh really does clean up after itself. */
-	/** The pair stops hearing each other without either end closing: a cable pulled, a tab killed. */
+	/**
+	 * The pair stops hearing each other without either end closing: a cable pulled, a tab killed.
+	 * Connections they make from here on work.
+	 */
 	stall(a: string, b: string): void {
-		for (const pc of this.pcs.values()) {
-			if (!pc.other || pair(pc.owner, pc.other.owner) !== pair(a, b)) continue;
-			if (pc.connectionState !== 'connected') continue;
-			pc.connectionState = 'disconnected';
+		this.turn(a, b, 'connected', 'disconnected');
+	}
+
+	/** The stalled connections carry on, and what a reliable channel was given meanwhile arrives. */
+	heal(a: string, b: string): void {
+		this.turn(a, b, 'disconnected', 'connected');
+	}
+
+	private turn(a: string, b: string, from: RTCPeerConnectionState, to: RTCPeerConnectionState): void {
+		const all = [...this.pcs.values()].filter(
+			(pc) => pc.other && pair(pc.owner, pc.other.owner) === pair(a, b) && pc.connectionState === from
+		);
+		for (const pc of all) pc.connectionState = to;
+		for (const pc of all) {
 			pc.onconnectionstatechange?.();
+			if (to === 'connected') pc.channel?._flush();
 		}
 	}
 
+	/** Peer connections still alive, so a test can assert the mesh really does clean up after itself. */
 	liveConnections(): number {
 		return [...this.pcs.values()].filter((p) => p.connectionState !== 'closed').length;
 	}
@@ -125,8 +139,8 @@ class FakePc {
 		this.key = key;
 	}
 
-	createDataChannel(label: string): FakeChannel {
-		this.channel = new FakeChannel(this.world, this, label);
+	createDataChannel(label: string, init: RTCDataChannelInit = {}): FakeChannel {
+		this.channel = new FakeChannel(this.world, this, label, init.maxRetransmits === undefined);
 		return this.channel;
 	}
 
@@ -187,10 +201,11 @@ class FakePc {
 	}
 
 	close(): void {
+		const heard = this.connectionState !== 'disconnected';
 		this.connectionState = 'closed';
 		this.channel?._close();
 		// The far end learns of it, as it does from a real connection's teardown.
-		soon(() => this.other?.channel?._close());
+		if (heard) soon(() => this.other?.channel?._close());
 	}
 }
 
@@ -207,8 +222,11 @@ class FakeChannel {
 	readonly label: string;
 	private readonly world: FakeRtcWorld;
 	private readonly pc: FakePc;
+	private readonly reliable: boolean;
+	private readonly held: ArrayBuffer[] = [];
 
-	constructor(world: FakeRtcWorld, pc: FakePc, label: string) {
+	constructor(world: FakeRtcWorld, pc: FakePc, label: string, reliable: boolean) {
+		this.reliable = reliable;
 		this.world = world;
 		this.pc = pc;
 		this.label = label;
@@ -218,16 +236,24 @@ class FakeChannel {
 		if (this.readyState !== 'open') throw new Error('channel is not open');
 		const far = this.pc.other?.channel;
 		if (!far || far.readyState !== 'open') return;
-		this.world.direct++;
 		// A copy, and asynchronous: a channel that delivered synchronously into the sender's own
 		// stack would hide every re-entrancy bug this suite exists to catch.
-		const buf = data.slice().buffer;
+		const buf = data.slice().buffer as ArrayBuffer;
+		if (this.pc.connectionState === 'disconnected') {
+			if (this.reliable) this.held.push(buf);
+			return;
+		}
+		this.world.direct++;
 		soon(() => far.onmessage?.({ data: buf } as MessageEvent));
+	}
+
+	_flush(): void {
+		for (const buf of this.held.splice(0)) this.send(new Uint8Array(buf));
 	}
 
 	close(): void {
 		this._close();
-		soon(() => this.pc.other?.channel?._close());
+		if (this.pc.connectionState !== 'disconnected') soon(() => this.pc.other?.channel?._close());
 	}
 
 	_open(): void {

@@ -22,10 +22,10 @@ export type HostReq = { game: string; secret?: string; room?: RoomInfo };
 export type HostRes = { v: number; id: string; secret: string; policy: SignalPolicy; offers: Offer[] };
 
 export type DropReq = { game: string; secret: string };
-export type JoinReq = { game: string; id: string; name: string; sdp: string };
+export type JoinReq = { game: string; id: string; name: string; sdp: string; password?: string };
 export type JoinRes = { v: number; offer: string; policy: SignalPolicy };
 export type AnswerReq = { game: string; secret: string; offer: string; answer: Answer };
-/** `answer` is null until the host has replied. Reading it removes it. */
+/** `answer` is null until the host has replied. It can be read again for a short while. */
 export type AnswerRes = { v: number; answer: Answer | null };
 export type HealthRes = { ok: boolean; v: number; now: number; store: 'memory' | 'shared' };
 export type ErrorRes = { error: { code: string; message: string } };
@@ -35,6 +35,7 @@ export const LIMITS = {
 	name: 64,
 	/** A complete description with every candidate gathered is 2–6 KB. */
 	sdp: 16 * 1024,
+	password: 256,
 	dataKeys: 32,
 	dataKey: 64,
 	dataValue: 512,
@@ -43,7 +44,7 @@ export const LIMITS = {
 } as const;
 
 const SECRET = /^[A-Za-z0-9_-]{22,64}$/;
-const ID = /^[a-z2-7]{10}$/;
+export const ROOM_ID = /^[a-z2-7]{10}$/;
 const OFFER_ID = /^[A-Za-z0-9_-]{8,32}$/;
 
 function record(v: unknown): Record<string, unknown> {
@@ -74,7 +75,7 @@ export function parseGame(v: unknown): string {
 }
 
 export function parseRoomId(v: unknown): string {
-	if (typeof v !== 'string' || !ID.test(v)) throw bad('id is not a room id');
+	if (typeof v !== 'string' || !ROOM_ID.test(v)) throw bad('id is not a room id');
 	return v;
 }
 
@@ -94,10 +95,18 @@ function parseSdp(v: unknown): string {
 	return v;
 }
 
+function parsePassword(v: unknown): string | undefined {
+	if (v === undefined || v === '') return undefined;
+	if (typeof v !== 'string' || v.length > LIMITS.password)
+		throw bad(`password must be a string of at most ${LIMITS.password} characters`);
+	return v;
+}
+
 export function parseRoomInfo(v: unknown): RoomInfo {
 	const o = record(v);
 	const maxPlayers = count(o.maxPlayers, 'maxPlayers', 1);
 	const players = count(o.players, 'players', 0);
+	const password = parsePassword(o.password);
 	const data: Record<string, string> = {};
 	if (o.data !== undefined) {
 		const entries = Object.entries(record(o.data));
@@ -114,7 +123,9 @@ export function parseRoomInfo(v: unknown): RoomInfo {
 		players: Math.min(players, maxPlayers),
 		maxPlayers,
 		joinable: o.joinable !== false,
-		locked: o.locked === true,
+		locked: o.locked === true || password !== undefined,
+		password,
+		private: o.private === true,
 		data,
 	};
 }
@@ -140,6 +151,7 @@ export function parseJoin(v: unknown): JoinReq {
 		id: parseRoomId(o.id),
 		name: text(o.name ?? '', 'name', LIMITS.name, true),
 		sdp: parseSdp(o.sdp),
+		password: parsePassword(o.password),
 	};
 }
 

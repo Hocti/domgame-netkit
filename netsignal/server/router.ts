@@ -73,7 +73,7 @@ export function makeRouter(opts: RouterOpts = {}): SignalRouter {
 					return ok(await rendezvous.drop(parseDrop(json(req.body))));
 				case ROUTES.join:
 					if (req.method !== 'POST') return notAllowed();
-					return ok(await rendezvous.join(parseJoin(json(req.body))));
+					return ok(await rendezvous.join(parseJoin(json(req.body)), req.remote));
 				case ROUTES.answer:
 					if (req.method === 'POST') return ok(await rendezvous.answer(parseAnswer(json(req.body))));
 					if (req.method === 'GET')
@@ -104,7 +104,7 @@ export type SignalRequest = {
 	url: string;
 	/** Raw body, `''` for a GET. */
 	body: string;
-	/** The client's address, for the rate limit only. */
+	/** The client's address, for the rate limit and for counting wrong passwords. */
 	remote: string;
 };
 

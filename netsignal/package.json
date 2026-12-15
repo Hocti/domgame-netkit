@@ -26,7 +26,6 @@
 	},
 	"scripts": {
 		"serve": "node server/main.ts",
-		"migrate:postgres": "node scripts/migrate-postgres.ts",
 		"build": "vite build && vite build -c vite.server.config.ts && tsc -p tsconfig.build.json",
 		"deploy:build": "pnpm build && node scripts/vercel-output.mjs",
 		"deploy": "pnpm deploy:build && node scripts/deploy.mjs",

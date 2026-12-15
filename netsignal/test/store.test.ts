@@ -3,7 +3,6 @@ import {
 	MemoryStore,
 	PostgresStore,
 	RedisStore,
-	migratePostgres,
 	neonHttpCall,
 	type SignalStore,
 } from '../src/store.ts';
@@ -80,6 +79,19 @@ function conformance(name: string, make: (now: () => number) => SignalStore | Pr
 			t = 100;
 			expect(await s.takeAnswer('a', 'o2')).toBeNull();
 		});
+
+		it('counts tries per key from the first, until the window is over or they are forgotten', async () => {
+			let t = 0;
+			const s = await make(() => t);
+			expect(await s.countTry('a', 100)).toBe(1);
+			t = 60;
+			expect(await s.countTry('a', 100)).toBe(2);
+			expect(await s.countTry('b', 100)).toBe(1);
+			await s.forgetTries('b');
+			expect(await s.countTry('b', 100)).toBe(1);
+			t = 100;
+			expect(await s.countTry('a', 100)).toBe(1);
+		});
 	});
 }
 
@@ -96,15 +108,32 @@ if (testDatabase) {
 	const prefixes: string[] = [];
 	afterAll(async () => {
 		for (const p of prefixes)
-			for (const table of ['rooms', 'offers', 'answers']) await sql(`DROP TABLE IF EXISTS ${p}${table}`, []);
+			for (const table of ['rooms', 'offers', 'answers', 'tries']) await sql(`DROP TABLE IF EXISTS ${p}${table}`, []);
 	});
-	conformance('PostgresStore', async (now) => {
+	conformance('PostgresStore', (now) => {
 		const prefix = `t${Math.random().toString(36).slice(2, 10)}_`;
 		prefixes.push(prefix);
-		await migratePostgres(sql, prefix);
 		return new PostgresStore(sql, { prefix, now });
 	});
 } else describe.skip('PostgresStore (set NETSIGNAL_TEST_DATABASE_URL)', () => it('needs a database', () => {}));
+
+describe('PostgresStore', () => {
+	it('makes its tables when they are missing, and only then', async () => {
+		const sent: string[] = [];
+		let made = false;
+		const store = new PostgresStore(async (query) => {
+			sent.push(query.split(' ').slice(0, 2).join(' '));
+			if (query.startsWith('CREATE TABLE')) made = true;
+			else if (!made) throw new Error('postgres 400: relation "netsignal_rooms" does not exist');
+			return [];
+		});
+		expect(await store.getRoom('a')).toBeNull();
+		expect(sent.filter((s) => s === 'CREATE TABLE')).toHaveLength(4);
+		sent.length = 0;
+		await store.getRoom('a');
+		expect(sent).toEqual(['SELECT body']);
+	});
+});
 
 describe('neonHttpCall', () => {
 	it("posts one statement to the endpoint's api host and answers its rows", async () => {

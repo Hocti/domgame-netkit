@@ -297,14 +297,15 @@ export class RoomDirectory {
 		};
 	}
 
-	/** Open a room as it was elsewhere, under a new id and host, with a place kept for each member. */
-	restore(snapshot: RoomSnapshot, id: RoomId, hostId: PeerId): void {
+	/** Open a room as it was elsewhere, under a new host, with a place kept for each member. */
+	restore(snapshot: RoomSnapshot, hostId: PeerId): void {
 		const { members, banned, ...room } = snapshot;
+		const { id } = room;
 		for (const m of members) {
 			this.addPeer(m.id, m.name, m.avatarUrl);
 			Object.assign(this.peer(m.id), { roomId: id, data: { ...m.data } });
 		}
-		this.rooms.set(id, { ...room, id, hostId, members: members.map((m) => m.id), banned: new Set(banned) });
+		this.rooms.set(id, { ...room, hostId, members: members.map((m) => m.id), banned: new Set(banned) });
 	}
 
 	//views=========================================================================

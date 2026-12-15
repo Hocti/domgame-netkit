@@ -125,6 +125,9 @@ export type RtcSignal =
 	/** "I have gone" — saves the far end from waiting out its connect deadline. */
 	| { k: 'bye' };
 
+/** What owns a room's place on a rendezvous. Whoever is given it can look after the same room. */
+export type RoomListing = { id: RoomId; secret: string };
+
 /** One step of handing a player-hosted room to another member — see `p2p/handover.ts`. */
 export type HandoverMsg =
 	| { step: 'next'; id: PeerId }
@@ -133,7 +136,7 @@ export type HandoverMsg =
 	| { step: 'answer'; sdp: string }
 	| { step: 'ready' }
 	| { step: 'failed'; peer: PeerId }
-	| { step: 'take'; room: RoomSnapshot }
+	| { step: 'take'; room: RoomSnapshot; listing: RoomListing | null }
 	| { step: 'live' }
 	| { step: 'cancel' };
 

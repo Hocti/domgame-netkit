@@ -188,6 +188,8 @@ export type NetErrorCode =
 	| 'room_locked'
 	/** The room has a password and the one given (or none) is not it. Worth asking again. */
 	| 'wrong_password'
+	/** Too many wrong passwords from here. Asking again works only after a while. */
+	| 'too_many_tries'
 	/** This identity was kicked from this room with `ban: true`. Not worth asking again. */
 	| 'banned'
 	| 'not_host'
@@ -206,11 +208,28 @@ export type NetErrorCode =
 	| 'transport'
 	| 'unsupported';
 
+/** A kind of address a machine can be reached at: its own, its router's, a TURN relay's. */
+export type CandidateKind = 'host' | 'srflx' | 'relay';
+
+/**
+ * Why two machines could not meet. A side without `srflx` reached no STUN server, so its network
+ * blocks UDP; `turn` without a `relay` in `local` is a TURN server that does not work; without
+ * `turn`, setting one up is what is left to try.
+ */
+export type PathReport = {
+	/** This machine has a TURN server set. */
+	turn: boolean;
+	local: CandidateKind[];
+	remote: CandidateKind[];
+};
+
 /** Plain-object form — this is what crosses electron's contextBridge, where a class cannot. */
 export type NetErrorInfo = {
 	code: NetErrorCode;
 	message: string;
 	peer?: PeerId;
+	/** With `peer_unreachable`: what there was to connect with. */
+	path?: PathReport;
 	/** True when the session cannot continue and the game should tear down and return to a menu. */
 	fatal: boolean;
 };
@@ -219,18 +238,20 @@ export class NetError extends Error implements NetErrorInfo {
 	readonly code: NetErrorCode;
 	readonly peer?: PeerId;
 	readonly fatal: boolean;
+	readonly path?: PathReport;
 
-	constructor(code: NetErrorCode, message: string, opts: { peer?: PeerId; fatal?: boolean } = {}) {
+	constructor(code: NetErrorCode, message: string, opts: { peer?: PeerId; fatal?: boolean; path?: PathReport } = {}) {
 		super(message);
 		this.name = 'NetError';
 		this.code = code;
 		this.peer = opts.peer;
 		this.fatal = opts.fatal ?? false;
+		this.path = opts.path;
 	}
 
 	/** For the IPC / worker boundary, where the class itself does not survive. */
 	toInfo(): NetErrorInfo {
-		return { code: this.code, message: this.message, peer: this.peer, fatal: this.fatal };
+		return { code: this.code, message: this.message, peer: this.peer, fatal: this.fatal, path: this.path };
 	}
 }
 

@@ -25,6 +25,7 @@ export type WorldOptions = {
 	cpuSeats?: number;
 	tuning?: { inputDelay: number; rollbackFrames: number };
 	unreliable?: boolean;
+	peerTimeoutMs?: number;
 	topology?: 'mesh' | 'relay';
 	input?: (seat: number, tick: number) => TallyInput;
 	/** Per-machine overrides, by index. */
@@ -57,6 +58,7 @@ export function world(options: WorldOptions) {
 		wire: impairer,
 		tuning: options.tuning,
 		unreliable: options.unreliable,
+		peerTimeoutMs: options.peerTimeoutMs,
 		topology: options.topology,
 		error: (shown, confirmed) =>
 			shown.totals.reduce((sum, total, seat) => sum + Math.abs(total - confirmed.totals[seat]!), 0),

@@ -71,6 +71,7 @@ export type MatchLabOptions<Config extends MatchConfigShape, State extends Ticke
 	tuning?: { inputDelay: number; rollbackFrames: number };
 	/** The host's auto-tuner. Default: off when `tuning` is given, so a scenario runs on the numbers it names. */
 	autoTuning?: { delay?: boolean; rollback?: boolean };
+	peerTimeoutMs?: number;
 	/**
 	 * How far a frame as first shown sat from the frame as confirmed, in the game's own units (a
 	 * paddle's distance, say). Asked once per confirmed frame; leave unset to skip the measure.
@@ -177,6 +178,8 @@ export class LabMachine<Config extends MatchConfigShape, State extends TickedSta
 		errorMax: 0,
 	};
 	/** @internal */ readonly peersLost: string[] = [];
+	/** What this machine was told about the others' connections: `interrupted m1`, `resumed m1`. */
+	readonly connections: string[] = [];
 	/** The stuck reports this machine printed, newest last — the evidence a failing scenario needs. */
 	readonly stuckLog: string[] = [];
 
@@ -266,6 +269,7 @@ export class LabMachine<Config extends MatchConfigShape, State extends TickedSta
 			clock,
 			initialTuning: options.tuning,
 			autoTuning: options.autoTuning ?? (options.tuning ? { delay: false, rollback: false } : undefined),
+			peerTimeoutMs: options.peerTimeoutMs,
 			observer,
 		});
 		this.runner = new MatchRunner<State, Input, Simulatable<State, Input>, Config>({
@@ -290,6 +294,7 @@ export class LabMachine<Config extends MatchConfigShape, State extends TickedSta
 		this.session.onPauseChange((pause) => this.runner.pauseChanged(pause !== null));
 		// What a game screen does with the same callback: a lost guest stops being waited for, and a
 		// lost host is replaced by whoever the transport would have promoted.
+		this.session.onConnection((id, state) => this.connections.push(`${state} ${id}`));
 		this.session.onPeerLost((id, wasHost) => {
 			this.peersLost.push(id);
 			if (wasHost) lab.promote(this, id);

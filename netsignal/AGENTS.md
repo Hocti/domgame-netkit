@@ -10,11 +10,11 @@ src/types.ts        RoomInfo, Offer, Answer, SignalPolicy, SignalError
 src/protocol.ts     routes, request/response shapes, all input validation
 src/rendezvous.ts   the rules: ownership, expiry, mailbox limits. No I/O but the store.
 src/store.ts        SignalStore + MemoryStore + RedisStore (+ upstashCall) + PostgresStore (+ neonHttpCall)
+src/link.ts         a room's link and code, written and read
 src/client.ts       SignalClient (list / host / join) and Hosting (heartbeat + offer collection)
 server/router.ts    one request → one reply, no runtime attached. Every deployment wraps THIS.
 server/create.ts    node:http        server/main.ts   the CLI
 api/index.ts        the serverless handler (GET / POST / OPTIONS exports); picks Redis, else Postgres
-scripts/migrate-postgres.ts   makes PostgresStore's tables (`pnpm migrate:postgres`)
 scripts/vercel-output.mjs   bundles api/index.ts into dist/vercel/ for `vercel deploy`
 scripts/deploy.mjs          deploys a copy of dist/vercel/ from outside git (Vercel blocks an unknown git author)
 test/store.test.ts  ONE conformance suite, run against every store
@@ -32,14 +32,17 @@ test/store.test.ts  ONE conformance suite, run against every store
 4. **Expiry is filtered on read**, never only swept: on serverless nothing sweeps.
 5. **The memory store is no store on serverless.** `api/index.ts` sets `requireSharedStore`, which
    answers 503 rather than accept a room the next request will not find.
-6. **The secret appears in exactly one reply**: the `host` call that carried it or minted it.
+6. **A `StoredRoom` holds what a list must not show** (`lock`, `private`). Only `publicView` leaves here.
+7. **The secret appears in exactly one reply**: the `host` call that carried it or minted it.
 
 ## Rules
 
 - **Zero runtime dependencies.** Validation is hand-rolled; the Redis client and the Postgres
   client (Neon's HTTP SQL endpoint) are one `fetch` each.
-- **The server learns nothing about the game.** `data` is an opaque string map. No members, no
-  passwords: a locked room is a flag, and the host checks the password itself.
+- **The server learns nothing about the game.** `data` is an opaque string map, and there are no members.
+- **A password is checked here, not only by the host** (owner, 2026-12-15): the host's answer carries its
+  address, so a check after it comes too late. `unlock` counts a try before it compares. A host that
+  lists `locked` with no password checks it alone.
 - **Nothing is relayed.** The day a route forwards game traffic, this has become a different
   service with a different bill.
 - **Add a store → run it through `conformance()`** in `test/store.test.ts`. Postgres runs only

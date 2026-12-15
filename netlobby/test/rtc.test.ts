@@ -1,5 +1,5 @@
 import { createServer, type Server } from 'node:http';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import { ServerHub, type ServerHubOpts } from '../src/hub/hub';
 import { WsSocket } from '../server/wsframe';
 import { Ch, WsLobby, type INetLobby } from '../src/index';
@@ -58,10 +58,17 @@ async function waitFor(done: () => boolean, timeoutMs = 4000): Promise<void> {
 	while (!done() && Date.now() < end) await sleep(10);
 }
 
+/** {@link waitFor} while the clock stands still. */
+async function waitForTurns(done: () => boolean, turns = 300): Promise<void> {
+	for (let i = 0; i < turns && !done(); i++) await sleep(10);
+}
+
 const bytes = (...v: number[]): Uint8Array => new Uint8Array(v);
 
 /** Three peers on one server, each with its own fake WebRTC stack, all already in one room. */
-async function world(opts: { peers?: number; connectTimeoutMs?: number } = {}): Promise<{
+async function world(
+	opts: { peers?: number; connectTimeoutMs?: number; retryMs?: number; graceMs?: number[] } = {}
+): Promise<{
 	rtc: FakeRtcWorld;
 	hub: ServerHub;
 	peers: WsLobby[];
@@ -77,7 +84,12 @@ async function world(opts: { peers?: number; connectTimeoutMs?: number } = {}): 
 			name: names[i]!,
 			requestTimeoutMs: 4000,
 			// Short, because the fallback path is what most of these tests are waiting on.
-			rtc: { factory: rtc.factoryFor(names[i]!), connectTimeoutMs: opts.connectTimeoutMs ?? 300, retryMs: 0 },
+			rtc: {
+				factory: rtc.factoryFor(names[i]!),
+				connectTimeoutMs: opts.connectTimeoutMs ?? 300,
+				retryMs: opts.retryMs ?? 0,
+				disconnectGraceMs: opts.graceMs?.[i],
+			},
 		});
 		await l.init();
 		peers.push(l);
@@ -240,6 +252,83 @@ describe('hybrid transport specifics', () => {
 			await waitFor(() => got.length === 1);
 			expect(got).toEqual([[8]]);
 		} finally {
+			await w.stop();
+		}
+	});
+
+	it('relays for as long as an open path is out of contact, and goes back to it', async () => {
+		const w = await world();
+		try {
+			await waitFor(() => allDirect(w.peers));
+			const got: number[][] = [];
+			w.peers[1]!.on('message', (m) => got.push([...m.data]));
+
+			w.rtc.stall('a', 'b');
+			expect(w.peers[0]!.linkOf(w.peers[1]!.self!.id)).toBe('connecting');
+			w.peers[0]!.send('all', Ch.input, bytes(1), 'unreliable');
+			await waitFor(() => got.length === 1);
+			expect(got).toEqual([[1]]);
+
+			const direct = w.rtc.direct;
+			w.rtc.heal('a', 'b');
+			expect(allDirect(w.peers)).toBe(true);
+			w.peers[0]!.send('all', Ch.input, bytes(2), 'unreliable');
+			await waitFor(() => got.length === 2);
+			expect(w.rtc.direct).toBe(direct + 1);
+		} finally {
+			await w.stop();
+		}
+	});
+
+	it('answers a peer that lost the path while this end still believes in it', async () => {
+		const w = await world({ graceMs: [40, 60_000], retryMs: 30 });
+		try {
+			await waitFor(() => allDirect(w.peers));
+			expect(w.peers[0]!.self!.id < w.peers[1]!.self!.id).toBe(true);
+			w.rtc.stall('a', 'b');
+			await waitFor(() => allDirect(w.peers));
+			const direct = w.rtc.direct;
+			w.peers[1]!.send('all', Ch.input, bytes(3), 'unreliable');
+			expect(w.rtc.direct).toBe(direct + 1);
+		} finally {
+			await w.stop();
+		}
+	});
+
+	it('does not hold losing a path that worked against the peer, however often it happens', async () => {
+		vi.useFakeTimers({ toFake: ['Date'] });
+		const w = await world({ retryMs: 30 });
+		try {
+			for (let i = 0; i < 4; i++) {
+				await waitForTurns(() => allDirect(w.peers));
+				expect(allDirect(w.peers)).toBe(true);
+				vi.setSystemTime(Date.now() + 60_000);
+				w.rtc.cut('a', 'b');
+				expect(allDirect(w.peers)).toBe(false);
+				w.rtc.unblock('a', 'b');
+			}
+		} finally {
+			vi.useRealTimers();
+			await w.stop();
+		}
+	});
+
+	it('looks for a direct path again when the network comes back', async () => {
+		const page = new EventTarget();
+		vi.stubGlobal('addEventListener', page.addEventListener.bind(page));
+		vi.stubGlobal('removeEventListener', page.removeEventListener.bind(page));
+		const w = await world({ connectTimeoutMs: 50 });
+		try {
+			await waitFor(() => allDirect(w.peers));
+			w.rtc.cut('a', 'b');
+			await sleep(100);
+			expect(allDirect(w.peers)).toBe(false);
+			w.rtc.unblock('a', 'b');
+			page.dispatchEvent(new Event('online'));
+			await waitFor(() => allDirect(w.peers));
+			expect(allDirect(w.peers)).toBe(true);
+		} finally {
+			vi.unstubAllGlobals();
 			await w.stop();
 		}
 	});

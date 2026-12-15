@@ -92,7 +92,9 @@ that throws its token away, and it cannot: the server's only alternative is the 
 which would ban everyone behind the same NAT or proxy. The password is held in the server's memory
 as given (hashing it there protects against nothing — whoever can read that memory _is_ the
 server), compared without an early exit, and never sent to anyone, members included. It travels
-as typed, so over plain `ws://` it is as private as the network; and guesses are not rate-limited.
+as typed, so over plain `ws://` it is as private as the network; and the hub does not limit guesses.
+In a `P2pLobby` room the rendezvous asks for it first, before either machine learns the other's address;
+`netsignal` also limits guesses (`too_many_tries`).
 
 ### Ordering guarantee
 
@@ -260,13 +262,25 @@ Inside the room nothing is new. The hub is `ServerHub`, the players are `WsLobby
 socket happens to be a data channel (`WsLobbyOpts.socket`), so room rules, passwords, bans, member
 data and the fast lane between players are the code the relay runs. What does differ:
 
-|                                              | relay server                        | `P2pLobby`                                             |
-| -------------------------------------------- | ----------------------------------- | ------------------------------------------------------ |
-| the host leaves                              | the room migrates to another member | the room closes (`roomClosed`, `hostClosed`), unless it was handed over first |
-| `transferHost`                               | at once                             | the next host connects to everyone, then the room moves to its page, under a new id; rejects `peer_unreachable` with nothing changed |
-| two players with no direct path              | relayed by the server               | relayed by the host                                    |
-| a player with no direct path **to the host** | n/a                                 | cannot join (`peer_unreachable`) without a TURN server |
-| listing                                      | the server's own                    | the rendezvous', refreshed as the room changes         |
+|                                              | relay server                        | `P2pLobby`                                                                                                                              |
+| -------------------------------------------- | ----------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| the host leaves                              | the room migrates to another member | the room closes (`roomClosed`, `hostClosed`), unless it was handed over first                                                           |
+| `transferHost`                               | at once                             | the next host connects to everyone, then the room moves to its page, under the same id; rejects `peer_unreachable` with nothing changed |
+| two players with no direct path              | relayed by the server               | relayed by the host                                                                                                                     |
+| a player with no direct path **to the host** | n/a                                 | cannot join (`peer_unreachable`) without a TURN server                                                                                  |
+| listing                                      | the server's own                    | the rendezvous', refreshed as the room changes                                                                                          |
+
+### Who can find the room
+
+| `createRoom({ … })`     | in `listRooms()` | to get in                  |
+| ----------------------- | ---------------- | -------------------------- |
+| nothing more            | yes              | pick it, or know its id    |
+| `password`              | yes, as `locked` | the same, and the password |
+| `visibility: 'private'` | no               | know its id                |
+
+The id is what friends share, as text or in a link (`roomLink` / `readRoomCode` in `netsignal`). It
+works for any number of players and stays the same when the room is handed to another host.
+`lobby.visibility` says what the room this machine runs was opened as.
 
 ### TURN
 
@@ -279,6 +293,39 @@ const relay = turnIceServer({ url: 'turn.example.com:3478', username, credential
 if (relay && (await probeTurn(relay))) save(relay); // true once it hands out an address
 new P2pLobby({ name, iceServers: () => [STUN, ...(saved ? [saved] : [])] }); // read for every connection
 ```
+
+A `peer_unreachable` error says what there was to connect with, so the player can be told what to
+do: `err.path` is `{ turn, local, remote }`, each side a list of `host` / `srflx` / `relay`. No
+`srflx` on one side: that network blocks UDP. `turn` without a local `relay`: that TURN server does
+not work. `lobby.pathTo(peerId)` says how a connected peer is reached: `{ via, relayed, rttMs }`.
+
+`lobby.listed` is false while the rendezvous cannot be reached: the room goes on, but nobody new can
+find it. `lobby.onListed(cb)` says when that changes.
+
+### Dropping off the network: `resumeMs`
+
+By default a guest whose connection goes quiet is out of the room after `disconnectGraceMs`. With
+`resumeMs` set, their place is kept for that long while both machines make a new connection
+through the rendezvous, and the game goes on from where it was: **everything sent reliably
+meanwhile arrives, once and in order**.
+
+```ts
+const lobby = new P2pLobby({ name, rendezvous, iceServers, resumeMs: 15_000 });
+lobby.on('peerState', ({ id, state }) => {
+	// 'unstable': out of contact. 'connected': back. Everyone in the room hears about a guest;
+	// a guest hears it about the host when it is their own network that failed.
+});
+```
+
+- A browser needs 5 to 6 s to notice, and a new connection about 2 s more. `resumeMs` starts when it
+  notices, so a match that should never go on without them waits 7 s longer than that
+  (`peerTimeoutMs` in `netplay`). One that waits less goes on alone, and they come back to the room.
+- Past `resumeMs` the guest has left (`memberLeave`, reason `timeout`) and is told `roomClosed`, with the same reason.
+- It needs a listed room and a guest who joined from the list. An invited guest has no way back.
+- Set the same value on every machine. A host without it answers as before. To let the host choose,
+  pass a function that reads the room's data: it is asked each time somebody drops off.
+
+Closing or leaving the page ends the connection at once, with or without `resumeMs`.
 
 ### No rendezvous either: invites
 
@@ -395,7 +442,7 @@ against it.
 | interface, types, capabilities                        | done                                                                                                    |
 | loopback adapter + impairment + virtual clock         | done                                                                                                    |
 | WebSocket dev server + control page (node & bun)      | done                                                                                                    |
-| conformance suite                                     | done — 150 tests in all, the suite run against **six** worlds                                           |
+| conformance suite                                     | done — the suite run against **seven** worlds                                                           |
 | WebRTC fast lane + automatic relay fallback           | done — `new WsLobby(url, { rtc: {} })`                                                                  |
 | embeddable server (`@domgame-netkit/netlobby/server`) | done                                                                                                    |
 | browser demo page                                     | next                                                                                                    |

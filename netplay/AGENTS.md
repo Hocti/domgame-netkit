@@ -22,6 +22,8 @@ only.
   is `autoTuning.rollback: false` with `rollbackFrames: 0`. The auto delay is on unless
   `autoTuning.delay` is false. A scenario in the lab names its tuning and runs with the
   auto-tuner off, unless it passes `autoTuning`.
+- **A resync repairs lost rows, not a lost network.** While a seated machine is silent the stuck
+  watchdog stays quiet: a jump would not reach that machine, and its rows are only late.
 - Tests use neutral games (`test/fixtures.ts`). End-to-end tests with a real game belong to that
   game. The template consumes `dist/` types: run `pnpm --filter @domgame-netkit/netplay build` after
   changing the public API.

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Ch, P2pLobby, type INetLobby, type NetCaps, type NetEvents } from '../src/index';
 import { runConformance } from './conformance';
 import { FakeRendezvous } from './fakeRendezvous';
@@ -117,6 +117,25 @@ describe('p2p lobby', () => {
 		expect(w.rendezvous.rooms.get(room.id)!.info.data.level).toBeUndefined();
 	});
 
+	it('says when the list can no longer be reached, and when it can', async () => {
+		const w = world();
+		const host = await w.join();
+		const said: boolean[] = [];
+		const off = host.onListed((listed) => said.push(listed));
+		expect(host.listed).toBeNull();
+		const room = await host.createRoom({ name: 'den', maxMembers: 2 });
+		expect(host.listed).toBe(true);
+		const entry = w.rendezvous.rooms.get(room.id)!;
+		entry.onReachable!(false);
+		expect(host.listed).toBe(false);
+		entry.onReachable!(true);
+		off();
+		entry.onReachable!(false);
+		expect(said).toEqual([false, true]);
+		await host.leaveRoom();
+		expect(host.listed).toBeNull();
+	});
+
 	it("keeps each player's own id inside the room", async () => {
 		const w = world();
 		const host = await w.join();
@@ -216,8 +235,41 @@ describe('p2p lobby', () => {
 		// Only the lobby connection: the fast lane between the same two machines is a second one.
 		w.rtc.stall('m1', 'm2');
 		await waitFor(() => closed.length === 1 && left.length === 1);
-		expect(closed[0]).toEqual({ reason: 'hostClosed' });
+		expect(closed[0]).toEqual({ reason: 'timeout' });
 		expect(host.room!.members).toHaveLength(1);
+	});
+
+	it('asks for the password before the host hears of the player', async () => {
+		const w = world();
+		const host = await w.join();
+		const guest = await w.join();
+		const room = await host.createRoom({ name: 'den', maxMembers: 4, password: 'sesame' });
+		expect(await guest.listRooms()).toMatchObject([{ id: room.id, locked: true }]);
+		const asked = vi.spyOn(w.rendezvous.rooms.get(room.id)!, 'onOffer');
+		await expect(guest.joinRoom(room.id)).rejects.toMatchObject({ code: 'wrong_password' });
+		await expect(guest.joinRoom(room.id, { password: 'please' })).rejects.toMatchObject({ code: 'wrong_password' });
+		expect(asked).not.toHaveBeenCalled();
+		await guest.joinRoom(room.id, { password: 'sesame' });
+		expect(JSON.stringify(guest.room)).not.toContain('sesame');
+	});
+
+	it('lists a private room nowhere, and lets in whoever knows its id', async () => {
+		const w = world();
+		const host = await w.join();
+		const guest = await w.join();
+		const room = await host.createRoom({ name: 'den', maxMembers: 4, visibility: 'private' });
+		expect(await guest.listRooms()).toEqual([]);
+		await guest.joinRoom(room.id);
+		await waitFor(() => host.room!.members.length === 2);
+	});
+
+	it('passes on that too many passwords were tried', async () => {
+		const w = world();
+		const guest = await w.join();
+		vi.spyOn(w.rendezvous, 'join').mockRejectedValue(
+			Object.assign(new Error('wait a while'), { code: 'too_many_tries' })
+		);
+		await expect(guest.joinRoom('any')).rejects.toMatchObject({ code: 'too_many_tries' });
 	});
 
 	it('refuses a join before connecting when the room takes nobody', async () => {
@@ -282,12 +334,12 @@ describe('handing a room to another member', () => {
 		await waitFor(() => told.every((t) => t.changed.length === 1));
 		for (const l of [host, next, third]) {
 			expect(l.room).toMatchObject({ name: 'den', hostId: next.self!.id, data: { map: 'ice' }, joinable: true });
-			expect(l.room!.id).not.toBe(oldId);
+			expect(l.room!.id).toBe(oldId);
 			expect(l.room!.members.map((m) => m.id)).toEqual(order);
 			expect(l.room!.members[2]!.data).toEqual({ seat: 'red' });
 		}
-		await waitFor(() => w.rendezvous.rooms.size === 1);
-		expect([...w.rendezvous.rooms.keys()]).toEqual([next.room!.id]);
+		expect((await third.listRooms()).map((r) => r.id)).toEqual([oldId]);
+		expect(w.rendezvous.rooms.get(oldId)!.info.hostName).toBe('m2');
 
 		await host.leaveRoom();
 		await waitFor(() => next.room!.members.length === 2 && third.room!.members.length === 2);
@@ -329,6 +381,41 @@ describe('handing a room to another member', () => {
 		const late = await w.join();
 		await expect(late.joinRoom(id)).rejects.toMatchObject({ code: 'wrong_password' });
 		await late.joinRoom(id, { password: 'sesame' });
+		expect(w.rendezvous.rooms.get(id)!.info.password).toBe('sesame');
+	});
+
+	it('keeps a private room private', async () => {
+		const w = world();
+		const host = await w.join();
+		const next = await w.join();
+		const { id } = await host.createRoom({ name: 'den', maxMembers: 4, visibility: 'private' });
+		await next.joinRoom(id);
+		expect([host.visibility, next.visibility]).toEqual(['private', null]);
+		await host.transferHost(next.self!.id);
+		expect([host.visibility, next.visibility]).toEqual([null, 'private']);
+		await host.leaveRoom();
+		expect(await host.listRooms()).toEqual([]);
+		await host.joinRoom(id);
+	});
+
+	it('takes the listing back when the next host is gone before it runs the room', async () => {
+		const w = world();
+		const [host, next, third] = await room4(w);
+		const id = host.room!.id;
+		const release = vi.spyOn(w.rendezvous, 'adopt');
+		const hub = (host as unknown as { hub: { carry(): unknown } }).hub;
+		const carry = hub.carry.bind(hub);
+		hub.carry = () => {
+			w.rtc.cut('m1', 'm2');
+			return carry();
+		};
+		await expect(host.transferHost(next.self!.id)).rejects.toMatchObject({ code: 'no_such_peer' });
+		expect(release).toHaveBeenCalledTimes(1);
+		await host.setRoomData({ map: 'lava' });
+		await waitFor(() => third.room!.data.map === 'lava');
+		expect(w.rendezvous.rooms.get(id)!.info).toMatchObject({ hostName: 'm1', data: { map: 'lava' } });
+		const late = await w.join();
+		await late.joinRoom(id);
 	});
 
 	it('changes nothing when the next host cannot reach somebody, and says who', async () => {

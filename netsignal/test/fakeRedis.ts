@@ -31,6 +31,7 @@ export function fakeRedis(now: () => number): RedisCall {
 		const [name, key, ...rest] = cmd as [string, string, ...(string | number)[]];
 		switch (name) {
 			case 'SET':
+				if (rest.includes('NX') && live(strings, key)) return null;
 				strings.set(key, {
 					value: String(rest[0]),
 					expires: rest[1] === 'PX' ? now() + Number(rest[2]) : Infinity,
@@ -42,6 +43,12 @@ export function fakeRedis(now: () => number): RedisCall {
 				const v = live(strings, key)?.value ?? null;
 				strings.delete(key);
 				return v;
+			}
+			case 'INCR': {
+				const v = live(strings, key) ?? { value: '0', expires: Infinity };
+				v.value = String(Number(v.value) + 1);
+				strings.set(key, v);
+				return Number(v.value);
 			}
 			case 'MGET':
 				return [key, ...rest].map((k) => live(strings, String(k))?.value ?? null);

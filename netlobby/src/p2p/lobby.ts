@@ -1,7 +1,9 @@
 import { BaseLobby } from '../baseLobby.ts';
+import type { WsLike } from '../hub/conn.ts';
 import { ServerHub } from '../hub/hub.ts';
 import { matchFilter, type RoomSnapshot } from '../rooms.ts';
 import { RtcMesh, type RtcFactory } from '../rtc/mesh.ts';
+import { pathOf, type PeerPath } from '../rtc/path.ts';
 import {
 	NetError,
 	type Channel,
@@ -15,19 +17,23 @@ import {
 	type NetEventName,
 	type NetEvents,
 	type Off,
+	type PathReport,
 	type PeerId,
 	type RoomBrief,
 	type RoomDetail,
 	type RoomId,
+	type RoomVisibility,
 	type SelfInfo,
 	type SendMode,
 	type SendTarget,
 } from '../types.ts';
 import { WsLobby, type LobbySocket } from '../ws/lobby.ts';
+import type { RoomListing } from '../ws/protocol.ts';
 import { Handover } from './handover.ts';
 import { candidateLines, decodeInvite, encodeInvite, fromSdp, gameTag, toSdp, type Invite } from './invite.ts';
-import { gathered, LOBBY_CHANNEL, type GuestLink } from './link.ts';
-import { channelAsHubSocket, channelAsLobbySocket, socketPair } from './sockets.ts';
+import { Line, type LineDeps, newKey, readLine, writeLine } from './line.ts';
+import { gathered, LOBBY_CHANNEL, pathReport, type GuestLink } from './link.ts';
+import { pipeAsHubSocket, pipeAsLobbySocket, socketPair } from './sockets.ts';
 
 /** What a rendezvous says about a listed room. */
 export type RendezvousRoomInfo = {
@@ -37,6 +43,10 @@ export type RendezvousRoomInfo = {
 	maxPlayers: number;
 	joinable: boolean;
 	locked: boolean;
+	/** For the rendezvous to ask joining players for, before either machine learns the other's address. */
+	password?: string;
+	/** Only for players who know the room's id: not to be given out by {@link Rendezvous.list}. */
+	private?: boolean;
 	data: Record<string, string>;
 };
 
@@ -50,19 +60,33 @@ export type RendezvousAnswer = { sdp: string } | { refused: string };
  * enough — `netsignal`'s `SignalClient` is this shape.
  *
  * A rejected `join` may carry a `code`: `room_gone`, `refused` (with the host's reason as the
- * message) and `timeout` are understood; anything else is reported as a transport failure.
+ * message), `timeout`, `wrong_password` and `too_many_tries` are understood; anything else is
+ * reported as a transport failure.
  */
 export interface Rendezvous {
 	list(signal?: AbortSignal): Promise<(RendezvousRoomInfo & { id: string })[]>;
-	host(
-		room: RendezvousRoomInfo,
-		handlers: {
-			onOffer(offer: RendezvousOffer): Promise<RendezvousAnswer>;
-			onError?(err: Error): void;
-		}
-	): Promise<{ readonly id: string; update(room: RendezvousRoomInfo): void; close(): Promise<void> }>;
-	join(id: string, sdp: string, opts?: { name?: string; signal?: AbortSignal }): Promise<string>;
+	host(room: RendezvousRoomInfo, handlers: RendezvousHandlers): Promise<RendezvousHosting>;
+	/** Carry on a listing another machine {@link RendezvousHosting.release}d, under the same id. */
+	adopt(listing: RoomListing, room: RendezvousRoomInfo, handlers: RendezvousHandlers): RendezvousHosting;
+	join(id: string, sdp: string, opts?: { name?: string; password?: string; signal?: AbortSignal }): Promise<string>;
 }
+
+export type RendezvousHandlers = {
+	onOffer(offer: RendezvousOffer): Promise<RendezvousAnswer>;
+	onError?(err: Error): void;
+	/** The list can no longer be reached, or can be again. Said on a change only. */
+	onReachable?(reachable: boolean): void;
+};
+
+export type RendezvousHosting = {
+	readonly id: string;
+	update(room: RendezvousRoomInfo): void;
+	close(): Promise<void>;
+	/** Stop looking after the listing without taking it down. */
+	release(): RoomListing;
+	/** Collect offers quickly for a while: a player out of contact is about to leave one. */
+	watch?(ms: number): void;
+};
 
 export type P2pLobbyOpts = {
 	name: string;
@@ -96,6 +120,18 @@ export type P2pLobbyOpts = {
 	 * player in a room whose host has vanished.
 	 */
 	disconnectGraceMs?: number;
+	/**
+	 * How long a player who dropped off the network keeps their place, and keeps trying to get back
+	 * to it. Default 0: a lost connection is over after {@link disconnectGraceMs}. With it set, the
+	 * two machines make a new connection through the rendezvous and the room goes on as if nothing
+	 * had happened: no message is lost, and nobody leaves. `peerState` says `unstable` and then
+	 * `connected`. Every machine in a room needs the same setting. It works in listed rooms, for
+	 * players who came in through the list. Whoever closes the page still leaves at once.
+	 *
+	 * A function is read each time a player drops off, so a host can set it in the room's data. Out
+	 * of a room it answers what a room starts with; it may not answer 0 in one room and not in another.
+	 */
+	resumeMs?: number | (() => number);
 	/** Room data worth listing. Default: values of at most 256 characters, 32 keys. */
 	listedData?: (data: Readonly<Record<string, string>>) => Record<string, string>;
 	/** Test seam: build peer connections some other way. */
@@ -118,8 +154,11 @@ const MAX_INVITES = 16;
 const KNOCK_MS = 10_000;
 /** How long after a handover the members have to come over to the new host. */
 const MOVE_MS = 8_000;
-
-type Hosting = Awaited<ReturnType<Rendezvous['host']>>;
+/** How long a connection that has gone quiet is given before a new one is made. */
+const REJOIN_AFTER_MS = 500;
+const REJOIN_EVERY_MS = 1_000;
+/** One try at a new connection. The network may have changed under it, so a new try is better than a long one. */
+const REJOIN_TRY_MS = 10_000;
 
 const EVENTS: NetEventName[] = [
 	'message',
@@ -156,7 +195,9 @@ export class P2pLobby extends BaseLobby implements INetLobby {
 	private inner: WsLobby | null = null;
 	private innerOffs: Off[] = [];
 	private hub: ServerHub | null = null;
-	private hosting: Hosting | null = null;
+	private hosting: RendezvousHosting | null = null;
+	/** What the room this machine is in was opened with, or entered by. */
+	private door: Door = OPEN;
 	/** The id of a room that is listed nowhere. */
 	private unlistedId = '';
 	/** Unanswered invites, by the ICE ufrag a reply names. */
@@ -164,10 +205,24 @@ export class P2pLobby extends BaseLobby implements INetLobby {
 	private readonly connections = new Set<RTCPeerConnection>();
 	private joining: AbortController | null = null;
 	/** The connection to the host, while that is another machine. */
-	private uplink: RTCPeerConnection | null = null;
-	private readonly handover: Handover<Hosting>;
+	private uplink: Line | null = null;
+	/** The guests whose connection can be replaced, by the key that does it. */
+	private readonly lines = new Map<string, Line>();
+	private readonly lineOf = new WeakMap<WsLike, Line>();
+	/** The line {@link rejoin} is at work on. */
+	private rejoining: Line | null = null;
+	private listReachable = true;
+	private readonly listedListeners = new Set<(listed: boolean) => void>();
+	private readonly handover: Handover;
 	/** The room is changing hands: what is written to it waits for the new host. */
 	private moving: Promise<void> | null = null;
+	/**
+	 * A browser that closes a page says nothing to the far end of its connections, which then waits
+	 * ten seconds to find out.
+	 */
+	private readonly onPageHide = (e: Event): void => {
+		if (!(e as PageTransitionEvent).persisted) this.endSession();
+	};
 
 	constructor(opts: P2pLobbyOpts) {
 		super();
@@ -179,17 +234,18 @@ export class P2pLobby extends BaseLobby implements INetLobby {
 			guestLink: () => this.guestLink(),
 			connection: () => this.connection(),
 			release: (pc) => this.release(pc),
-			gatherMs: opts.gatherTimeoutMs ?? 3000,
+			holdLine: (link, key) => this.holdLine(link.line, key),
+			resumes: () => this.resumeMs > 0,
+			gatherMs: this.gatherMs,
 			connectMs: opts.connectTimeoutMs ?? 15_000,
 			snapshot: () => this.hub!.carry(),
-			list: () => this.list(this.room!),
-			unlist: (listing) => void listing.close(),
 			takeOver: (room, links, listing, live) => this.takeOver(room, links, listing, live),
-			move: ({ pc, channel }) => {
-				this.watch(pc, () => channel.close());
-				this.move(channelAsLobbySocket(channel), pc);
+			move: ({ pc, channel, key }) => {
+				const { line, socket } = this.lineToHost(pc, channel, key);
+				this.move(socket, line);
 			},
 		});
+		if (typeof addEventListener === 'function') addEventListener('pagehide', this.onPageHide);
 	}
 
 	static supported(factory?: RtcFactory): boolean {
@@ -238,6 +294,7 @@ export class P2pLobby extends BaseLobby implements INetLobby {
 
 	dispose(): void {
 		if (this.disposed) return;
+		if (typeof removeEventListener === 'function') removeEventListener('pagehide', this.onPageHide);
 		this.endSession();
 		this.teardown();
 	}
@@ -283,6 +340,7 @@ export class P2pLobby extends BaseLobby implements INetLobby {
 	async createRoom(opts: CreateRoomOpts): Promise<RoomDetail> {
 		const self = this.requireIdle();
 		const hub = this.openHub();
+		this.door = { password: opts.password || undefined, visibility: opts.visibility ?? 'public' };
 		try {
 			this.hosting = await this.list({
 				name: opts.name,
@@ -311,16 +369,19 @@ export class P2pLobby extends BaseLobby implements INetLobby {
 		const { rendezvous } = this.opts;
 		if (!rendezvous) throw new NetError('room_gone', 'a room that is not listed takes an invite');
 		return this.entering(async (pc, abort) => {
+			const { password } = opts;
+			this.door = { ...OPEN, password };
 			const channel = pc.createDataChannel('lobby', LOBBY_CHANNEL);
+			const key = this.resumeMs > 0 ? newKey() : null;
 			await pc.setLocalDescription(await pc.createOffer());
-			await gathered(pc, this.opts.gatherTimeoutMs ?? 3000);
-			const answer = await rendezvous.join(id, pc.localDescription?.sdp ?? '', {
-				name: self.name,
-				signal: abort.signal,
-			});
-			await pc.setRemoteDescription({ type: 'answer', sdp: answer });
-			await opened(channel, this.opts.connectTimeoutMs ?? 15_000, abort.signal);
-			return this.enter(pc, channel, id, opts);
+			await gathered(pc, this.gatherMs, true);
+			const offer = writeLine(pc.localDescription?.sdp ?? '', key ? { say: 'new', key } : null);
+			const answer = readLine(
+				await rendezvous.join(id, offer, { name: self.name, password, signal: abort.signal })
+			);
+			await pc.setRemoteDescription({ type: 'answer', sdp: answer.sdp });
+			await this.opened(pc, channel, this.opts.connectTimeoutMs ?? 15_000, abort.signal);
+			return this.enter(pc, channel, id, opts, answer.line?.say === 'yes' ? key : null);
 		});
 	}
 
@@ -334,13 +395,12 @@ export class P2pLobby extends BaseLobby implements INetLobby {
 		const room = this.inRoom().room!;
 		const hub = this.hub;
 		if (!hub) throw new NetError('not_host', 'only the host can invite');
-		if (!room.joinable || this.handover.giving)
-			throw new NetError('room_locked', 'the room is not taking players');
+		if (!room.joinable || this.handover.giving) throw new NetError('room_locked', 'the room is not taking players');
 		if (room.members.length >= room.maxMembers) throw new NetError('room_full', 'the room is full');
 		const link = this.guestLink();
 		try {
 			await link.pc.setLocalDescription(await link.pc.createOffer());
-			await gathered(link.pc, this.opts.gatherTimeoutMs ?? 3000);
+			await gathered(link.pc, this.gatherMs);
 			if (this.hub !== hub) throw new NetError('cancelled', 'called off');
 			const local = fromSdp(link.pc.localDescription?.sdp ?? '');
 			const [oldest] = this.invites;
@@ -398,7 +458,7 @@ export class P2pLobby extends BaseLobby implements INetLobby {
 			const channel = pc.createDataChannel('lobby', LOBBY_CHANNEL);
 			await pc.setRemoteDescription({ type: 'offer', sdp: toSdp(invite) });
 			await pc.setLocalDescription(await pc.createAnswer());
-			await gathered(pc, this.opts.gatherTimeoutMs ?? 3000);
+			await gathered(pc, this.gatherMs);
 			answered.resolve(
 				encodeInvite({
 					kind: 'reply',
@@ -409,11 +469,11 @@ export class P2pLobby extends BaseLobby implements INetLobby {
 			);
 			const stop = this.knock(pc, invite);
 			try {
-				await opened(channel, this.opts.inviteTimeoutMs ?? 20 * 60_000, abort.signal);
+				await this.opened(pc, channel, this.opts.inviteTimeoutMs ?? 20 * 60_000, abort.signal);
 			} finally {
 				stop();
 			}
-			return this.enter(pc, channel, invite.room, {});
+			return this.enter(pc, channel, invite.room, {}, null);
 		});
 		joined.catch(answered.reject);
 		return { code: await answered.promise, hostName: invite.hostName, joined };
@@ -422,7 +482,8 @@ export class P2pLobby extends BaseLobby implements INetLobby {
 	async leaveRoom(): Promise<void> {
 		// The host's leaving is the room closing. Telling the hub first would have it name a new
 		// host a moment before every connection drops.
-		if (!this.hub) await this.inner?.leaveRoom().catch(() => {});
+		// A hub out of contact would not answer.
+		if (this.uplink?.inContact) await this.inner?.leaveRoom().catch(() => {});
 		this.endSession();
 	}
 
@@ -441,6 +502,7 @@ export class P2pLobby extends BaseLobby implements INetLobby {
 	async setJoinable(v: boolean): Promise<void> {
 		await this.moving;
 		await this.inRoom().setJoinable(v);
+		this.publish();
 	}
 
 	async kick(id: PeerId, reason?: string, opts?: KickOpts): Promise<void> {
@@ -449,8 +511,8 @@ export class P2pLobby extends BaseLobby implements INetLobby {
 	}
 
 	/**
-	 * Host: make another member's machine the room's server. Members, their data, the password and
-	 * the bans go with it; the room gets a new id. It takes as long as the next host needs to
+	 * Host: make another member's machine the room's server. Members, their data, the password, the
+	 * bans and the room's id go with it. It takes as long as the next host needs to
 	 * connect to everyone, and rejects with `peer_unreachable` (naming who) when it cannot reach
 	 * somebody: the room then stays where it is. Once resolved, this machine is an ordinary member
 	 * and may leave. Meant for between matches: messages sent while the members move may be lost.
@@ -464,9 +526,15 @@ export class P2pLobby extends BaseLobby implements INetLobby {
 			throw new NetError('no_such_peer', `${id} is not in this room`, { peer: id });
 		if (this.handover.giving) throw new NetError('already_in_room', 'the room is being handed over already');
 		await this.handover.prepare(id, this.hosting !== null);
-		const given = this.handover.commit();
+		const listing = this.hosting?.release() ?? null;
+		const given = this.handover.commit(listing);
 		this.hold(given);
-		await given;
+		try {
+			await given;
+		} catch (err) {
+			if (this.hub === hub) this.hosting = this.carryOn(listing, room);
+			throw err;
+		}
 		await this.moving;
 		if (this.hub || !this.inner) throw new NetError('transport', 'the room was lost on the way');
 	}
@@ -484,7 +552,50 @@ export class P2pLobby extends BaseLobby implements INetLobby {
 		return this.inner?.links() ?? [];
 	}
 
+	/**
+	 * How traffic to a peer travels right now, for telling a player what their ping is made of. Null
+	 * for a peer whose connection is not this machine's to see: a guest another guest reaches
+	 * through the host.
+	 */
+	async pathTo(id: PeerId): Promise<PeerPath | null> {
+		const { inner } = this;
+		const direct = inner?.linkOf(id) === 'rtc' ? inner.connectionTo(id) : undefined;
+		if (direct) return pathOf(direct, 'direct');
+		const socket = this.hub?.socketOf(id);
+		const line = socket ? this.lineOf.get(socket) : id === this.room?.hostId ? this.uplink : null;
+		return line?.inContact ? pathOf(line.connection, 'host') : null;
+	}
+
+	/**
+	 * Whether new players can find the room this machine runs: false while the rendezvous is out of
+	 * reach. The room itself goes on. Null when this machine lists no room.
+	 */
+	get listed(): boolean | null {
+		return this.hosting ? this.listReachable : null;
+	}
+
+	/** Who can find the room this machine runs. Null when it runs none. */
+	get visibility(): RoomVisibility | null {
+		return this.hub ? this.door.visibility : null;
+	}
+
+	/** {@link listed} went from true to false or back. */
+	onListed(cb: (listed: boolean) => void): Off {
+		this.listedListeners.add(cb);
+		return () => this.listedListeners.delete(cb);
+	}
+
 	//internals=====================================================================
+
+	private get gatherMs(): number {
+		return this.opts.gatherTimeoutMs ?? 3000;
+	}
+
+	private get resumeMs(): number {
+		const { rendezvous, resumeMs = 0 } = this.opts;
+		if (!rendezvous) return 0;
+		return typeof resumeMs === 'function' ? resumeMs() : resumeMs;
+	}
 
 	private requireReady(): SelfInfo {
 		if (this.disposed || !this._self) throw new NetError('not_ready', 'call init() first');
@@ -503,7 +614,7 @@ export class P2pLobby extends BaseLobby implements INetLobby {
 		return this.inner;
 	}
 
-	private listed(data: Readonly<Record<string, string>>): Record<string, string> {
+	private dataToList(data: Readonly<Record<string, string>>): Record<string, string> {
 		if (this.opts.listedData) return this.opts.listedData(data);
 		return Object.fromEntries(
 			Object.entries(data)
@@ -534,12 +645,27 @@ export class P2pLobby extends BaseLobby implements INetLobby {
 	}
 
 	/** List a room this machine runs. `null` without a rendezvous. */
-	private async list(room: Listed): Promise<Hosting | null> {
-		const hosting = await this.opts.rendezvous?.host(this.listing(room), {
+	private async list(room: Listed): Promise<RendezvousHosting | null> {
+		this.listReachable = true;
+		return (await this.opts.rendezvous?.host(this.listing(room), this.listingHandlers())) ?? null;
+	}
+
+	/** Look after a listing that was released. */
+	private carryOn(listing: RoomListing | null, room: Listed): RendezvousHosting | null {
+		if (!listing) return null;
+		this.listReachable = true;
+		return this.opts.rendezvous?.adopt(listing, this.listing(room), this.listingHandlers()) ?? null;
+	}
+
+	private listingHandlers(): RendezvousHandlers {
+		return {
 			onOffer: (offer) => this.accept(offer),
 			onError: (err) => this.emitError({ code: 'transport', message: err.message, fatal: false }),
-		});
-		return hosting ?? null;
+			onReachable: (reachable) => {
+				this.listReachable = reachable;
+				for (const cb of this.listedListeners) cb(reachable);
+			},
+		};
 	}
 
 	private listing(room: Listed): RendezvousRoomInfo {
@@ -550,7 +676,9 @@ export class P2pLobby extends BaseLobby implements INetLobby {
 			maxPlayers: room.maxMembers,
 			joinable: room.joinable && room.members.length < room.maxMembers,
 			locked: room.locked,
-			data: this.listed(room.data),
+			password: this.door.password,
+			private: this.door.visibility !== 'public',
+			data: this.dataToList(room.data),
 		};
 	}
 
@@ -560,11 +688,12 @@ export class P2pLobby extends BaseLobby implements INetLobby {
 	private takeOver(
 		room: RoomSnapshot,
 		links: Map<PeerId, GuestLink>,
-		listing: Hosting | null,
+		listing: RoomListing | null,
 		live: () => void
 	): void {
 		const self = this._self!.id;
-		this.hosting = listing;
+		this.door = { password: room.password, visibility: room.visibility };
+		this.hosting = this.carryOn(listing, this.room!);
 		const hub = this.openHub();
 		hub.restore(room, self, MOVE_MS);
 		const members = new Set(room.members.map((m) => m.id));
@@ -579,18 +708,20 @@ export class P2pLobby extends BaseLobby implements INetLobby {
 	}
 
 	private hold(until: Promise<void>): void {
-		const moving = until.catch(() => {}).finally(() => {
-			if (this.moving === moving) this.moving = null;
-		});
+		const moving = until
+			.catch(() => {})
+			.finally(() => {
+				if (this.moving === moving) this.moving = null;
+			});
 		this.moving = moving;
 	}
 
-	private move(socket: LobbySocket, uplink: RTCPeerConnection | null): void {
+	private move(socket: LobbySocket, uplink: Line | null): void {
 		this.hold(this.changeHost(socket, uplink));
 	}
 
 	/** Leave the old host's hub for the new one, which already counts this machine a member. */
-	private async changeHost(socket: LobbySocket, uplink: RTCPeerConnection | null): Promise<void> {
+	private async changeHost(socket: LobbySocket, uplink: Line | null): Promise<void> {
 		// What the old room says from here on is about it emptying.
 		for (const off of this.innerOffs) off();
 		const old = this.inner!;
@@ -606,8 +737,8 @@ export class P2pLobby extends BaseLobby implements INetLobby {
 			this.ev.emit('roomClosed', { reason: 'hostClosed' });
 			return;
 		}
-		const before = { uplink: this.uplink, hub: uplink ? this.hub : null, hosting: uplink ? this.hosting : null };
-		const guests = before.hub ? [...this.connections].filter((pc) => pc !== uplink) : [];
+		const before = { uplink: this.uplink, hub: uplink ? this.hub : null };
+		const guests = before.hub ? [...this.connections].filter((pc) => !uplink!.holds(pc)) : [];
 		if (uplink) {
 			this.hub = null;
 			this.hosting = null;
@@ -625,9 +756,8 @@ export class P2pLobby extends BaseLobby implements INetLobby {
 		const hub = this.hub;
 		if (hub && !uplink) await until(() => hub.awaiting === 0, MOVE_MS);
 		old.dispose();
-		if (before.uplink) this.release(before.uplink);
+		before.uplink?.end();
 		if (!before.hub) return;
-		void before.hosting?.close();
 		await until(() => before.hub!.connected === 0, MOVE_MS);
 		before.hub.close();
 		for (const pc of guests) this.release(pc);
@@ -655,11 +785,12 @@ export class P2pLobby extends BaseLobby implements INetLobby {
 		pc: RTCPeerConnection,
 		channel: RTCDataChannel,
 		id: RoomId,
-		opts: JoinRoomOpts
+		opts: JoinRoomOpts,
+		key: string | null
 	): Promise<RoomDetail> {
-		const inner = this.adopt(() => channelAsLobbySocket(channel));
-		this.uplink = pc;
-		this.watch(pc, () => channel.close());
+		const { line, socket } = this.lineToHost(pc, channel, key);
+		const inner = this.adopt(() => socket);
+		this.uplink = line;
 		await inner.init();
 		return inner.joinRoom(id, opts);
 	}
@@ -687,18 +818,122 @@ export class P2pLobby extends BaseLobby implements INetLobby {
 		return pc;
 	}
 
-	/** Call `dead` once the connection is gone, or has been out of contact for too long. */
-	private watch(pc: RTCPeerConnection, dead: () => void): void {
-		let grace: ReturnType<typeof setTimeout> | undefined;
-		pc.onconnectionstatechange = () => {
-			clearTimeout(grace);
-			const state = pc.connectionState;
-			if (state === 'failed' || state === 'closed') dead();
-			else if (state === 'disconnected')
-				grace = setTimeout(() => {
-					if (this.connections.has(pc) && pc.connectionState === 'disconnected') dead();
-				}, this.opts.disconnectGraceMs ?? 4000);
-		};
+	//lines that outlive a connection===============================================
+
+	private lineToHost(
+		pc: RTCPeerConnection,
+		channel: RTCDataChannel,
+		key: string | null
+	): { line: Line; socket: LobbySocket } {
+		const line = this.line(pc, channel, {
+			onContact: (ok) => {
+				const host = this.room?.hostId;
+				if (this.uplink !== line || !host) return;
+				this.ev.emit('peerState', { id: host, state: ok ? 'connected' : 'unstable' });
+				if (!ok && line.key) void this.rejoin(line, line.key);
+			},
+			onEnd: () => socket.close(),
+		});
+		if (key) line.allow(key);
+		const socket = pipeAsLobbySocket(line.pipe, () => line.end());
+		return { line, socket };
+	}
+
+	private line(pc: RTCPeerConnection, channel: RTCDataChannel, on: Pick<LineDeps, 'onContact' | 'onEnd'>): Line {
+		return new Line(pc, channel, {
+			graceMs: this.opts.disconnectGraceMs ?? 4000,
+			resumeMs: () => this.resumeMs,
+			release: (gone) => this.release(gone),
+			...on,
+		});
+	}
+
+	private holdLine(line: Line, key: string): void {
+		line.allow(key);
+		this.lines.set(key, line);
+		line.signal.addEventListener('abort', () => this.lines.delete(key), { once: true });
+	}
+
+	/** Guest: make connections to the host until one works, the old one does again, or time is up. */
+	private async rejoin(line: Line, key: string): Promise<void> {
+		if (this.rejoining === line) return;
+		this.rejoining = line;
+		await sleep(REJOIN_AFTER_MS);
+		while (!line.over && !line.inContact) {
+			const room = this.room?.id;
+			if (!room || !(await this.tryRejoin(line, key, room))) line.end();
+			else if (!line.inContact) await sleep(REJOIN_EVERY_MS);
+		}
+		if (this.rejoining === line) this.rejoining = null;
+	}
+
+	/** False when the host no longer keeps this player's place. */
+	private async tryRejoin(line: Line, key: string, room: RoomId): Promise<boolean> {
+		const signal = AbortSignal.any([line.signal, AbortSignal.timeout(REJOIN_TRY_MS)]);
+		const pc = this.connection();
+		const channel = pc.createDataChannel('lobby', LOBBY_CHANNEL);
+		line.expect(pc);
+		try {
+			await pc.setLocalDescription(await pc.createOffer());
+			await gathered(pc, this.gatherMs, true);
+			const offer = writeLine(pc.localDescription?.sdp ?? '', { say: 'again', key });
+			const answer = await this.opts.rendezvous!.join(room, offer, {
+				name: this.opts.name,
+				password: this.door.password,
+				signal,
+			});
+			await pc.setRemoteDescription({ type: 'answer', sdp: readLine(answer).sdp });
+			await this.opened(pc, channel, REJOIN_TRY_MS, signal);
+			line.take(pc, channel);
+			return true;
+		} catch (err) {
+			line.giveUp(pc);
+			return asNetError(err).code !== 'room_gone';
+		}
+	}
+
+	/** Host: a guest whose place is kept is back, on another connection. */
+	private async readmit(key: string, sdp: string): Promise<RendezvousAnswer> {
+		const line = this.lines.get(key);
+		if (!line) return { refused: 'room_gone' };
+		const pc = this.connection();
+		const channel = pc.createDataChannel('lobby', LOBBY_CHANNEL);
+		line.expect(pc);
+		channel.onopen = () => line.take(pc, channel);
+		setTimeout(() => line.giveUp(pc), REJOIN_TRY_MS);
+		try {
+			await pc.setRemoteDescription({ type: 'offer', sdp });
+			await pc.setLocalDescription(await pc.createAnswer());
+			await gathered(pc, this.gatherMs, true);
+			return { sdp: pc.localDescription?.sdp ?? '' };
+		} catch {
+			line.giveUp(pc);
+			return { refused: 'error' };
+		}
+	}
+
+	private opened(
+		pc: RTCPeerConnection,
+		channel: RTCDataChannel,
+		timeoutMs: number,
+		signal: AbortSignal
+	): Promise<void> {
+		if (channel.readyState === 'open') return Promise.resolve();
+		return new Promise((resolve, reject) => {
+			const finish = (err?: NetError): void => {
+				clearTimeout(timer);
+				channel.onopen = channel.onclose = null;
+				signal.removeEventListener('abort', onAbort);
+				if (err) reject(err);
+				else resolve();
+			};
+			const failed = (): void => finish(unreachable('the host', pathReport(pc, this.iceServers())));
+			const onAbort = (): void => finish(new NetError('cancelled', 'called off'));
+			const timer = setTimeout(failed, timeoutMs);
+			channel.onopen = () => finish();
+			channel.onclose = failed;
+			signal.addEventListener('abort', onAbort, { once: true });
+		});
 	}
 
 	private release(pc: RTCPeerConnection): void {
@@ -743,8 +978,9 @@ export class P2pLobby extends BaseLobby implements INetLobby {
 		if (name === 'error' && (payload as NetEvents['error']).fatal) {
 			// The channel to the host is gone, and the host was the room.
 			const wasInRoom = inner.room !== null;
+			const reason = this.uplink?.timedOut ? 'timeout' : 'hostClosed';
 			this.endSession();
-			if (wasInRoom) this.ev.emit('roomClosed', { reason: 'hostClosed' });
+			if (wasInRoom) this.ev.emit('roomClosed', { reason });
 			return;
 		}
 		if (name === 'roomClosed') {
@@ -765,21 +1001,25 @@ export class P2pLobby extends BaseLobby implements INetLobby {
 
 	/** A player's offer arrived: answer it and hand their channel to the hub. */
 	private async accept(offer: RendezvousOffer): Promise<RendezvousAnswer> {
+		const { sdp, line: said } = readLine(offer.sdp);
+		if (said?.say === 'again') return this.readmit(said.key, sdp);
 		const hub = this.hub;
 		const room = this.inner?.room;
 		if (!hub || !room) return { refused: 'room_gone' };
 		if (!room.joinable || this.handover.giving) return { refused: 'room_locked' };
 		if (room.members.length >= room.maxMembers) return { refused: 'room_full' };
 
-		const { pc, socket, expect, drop } = this.guestLink();
+		const { pc, line, socket, expect, drop } = this.guestLink();
+		const holds = said?.say === 'new' && this.resumeMs > 0;
+		if (holds) this.holdLine(line, said.key);
 		expect();
 		try {
-			await pc.setRemoteDescription({ type: 'offer', sdp: offer.sdp });
+			await pc.setRemoteDescription({ type: 'offer', sdp });
 			await pc.setLocalDescription(await pc.createAnswer());
-			await gathered(pc, this.opts.gatherTimeoutMs ?? 3000);
+			await gathered(pc, this.gatherMs, true);
 			if (this.hub !== hub) throw new Error('room closed');
 			hub.attach(socket, offer.name);
-			return { sdp: pc.localDescription?.sdp ?? '' };
+			return { sdp: writeLine(pc.localDescription?.sdp ?? '', holds ? { say: 'yes' } : null) };
 		} catch {
 			drop();
 			return { refused: 'error' };
@@ -790,35 +1030,39 @@ export class P2pLobby extends BaseLobby implements INetLobby {
 	private guestLink(): GuestLink {
 		const pc = this.connection();
 		const channel = pc.createDataChannel('lobby', LOBBY_CHANNEL);
-		const socket = channelAsHubSocket(channel);
+		const line = this.line(pc, channel, {
+			onContact: (ok) => {
+				this.hub?.note(socket, ok ? 'connected' : 'unstable');
+				if (!ok && line.key) this.hosting?.watch?.(this.resumeMs);
+			},
+			onEnd: (why) => link.drop(why),
+		});
+		const socket = pipeAsHubSocket(line.pipe, () => line.end());
+		this.lineOf.set(socket, line);
 		const { promise, resolve, reject } = Promise.withResolvers<void>();
 		// Nobody waits for a guest who came through the rendezvous: they report their own failure.
 		promise.catch(() => {});
 		let deadline: ReturnType<typeof setTimeout> | undefined;
 		const link: GuestLink = {
 			pc,
+			line,
 			socket,
 			opened: promise,
 			expect: () => {
-				deadline = setTimeout(() => {
-					if (channel.readyState !== 'open') link.drop();
-				}, this.opts.connectTimeoutMs ?? 15_000);
+				if (channel.readyState === 'open') return;
+				deadline = setTimeout(() => link.drop(), this.opts.connectTimeoutMs ?? 15_000);
 			},
-			drop: () => {
+			drop: (why) => {
 				clearTimeout(deadline);
 				for (const [key, open] of this.invites) if (open === link) this.invites.delete(key);
-				reject(unreachable('the guest'));
-				socket.destroy();
-				this.release(pc);
+				reject(unreachable('the guest', pathReport(pc, this.iceServers())));
+				socket.destroy(why);
 			},
 		};
-		channel.onopen = () => resolve();
-		const onClose = channel.onclose;
-		channel.onclose = (e) => {
-			onClose?.call(channel, e);
-			link.drop();
+		channel.onopen = () => {
+			clearTimeout(deadline);
+			resolve();
 		};
-		this.watch(pc, link.drop);
 		return link;
 	}
 
@@ -834,12 +1078,16 @@ export class P2pLobby extends BaseLobby implements INetLobby {
 		this.uplink = null;
 		void this.hosting?.close();
 		this.hosting = null;
+		this.door = OPEN;
 		this.hub?.close();
 		this.hub = null;
 		for (const link of [...this.invites.values()]) link.drop();
 		for (const pc of [...this.connections]) this.release(pc);
 	}
 }
+
+type Door = { password?: string; visibility: RoomVisibility };
+const OPEN: Door = { visibility: 'public' };
 
 type Listed = Pick<RoomDetail, 'name' | 'maxMembers' | 'joinable' | 'locked' | 'data'> & {
 	members: readonly unknown[];
@@ -862,7 +1110,7 @@ function changes(
 
 async function until(done: () => boolean, timeoutMs: number): Promise<void> {
 	const deadline = Date.now() + timeoutMs;
-	while (!done() && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 30));
+	while (!done() && Date.now() < deadline) await sleep(30);
 }
 
 function randomId(): string {
@@ -874,6 +1122,8 @@ const KNOWN: Record<string, NetErrorCode> = {
 	room_gone: 'room_gone',
 	room_full: 'room_full',
 	room_locked: 'room_locked',
+	wrong_password: 'wrong_password',
+	too_many_tries: 'too_many_tries',
 };
 
 function asNetError(err: unknown): NetError {
@@ -885,25 +1135,8 @@ function asNetError(err: unknown): NetError {
 	return new NetError(KNOWN[e?.code ?? ''] ?? 'transport', message);
 }
 
-function unreachable(who: string): NetError {
-	return new NetError('peer_unreachable', `no direct path to ${who} — a firewall or router is in the way`);
+function unreachable(who: string, path: PathReport): NetError {
+	return new NetError('peer_unreachable', `no direct path to ${who} — a firewall or router is in the way`, { path });
 }
 
-function opened(channel: RTCDataChannel, timeoutMs: number, signal: AbortSignal): Promise<void> {
-	if (channel.readyState === 'open') return Promise.resolve();
-	return new Promise((resolve, reject) => {
-		const finish = (err?: NetError): void => {
-			clearTimeout(timer);
-			channel.onopen = channel.onclose = null;
-			signal.removeEventListener('abort', onAbort);
-			if (err) reject(err);
-			else resolve();
-		};
-		const failed = (): void => finish(unreachable('the host'));
-		const onAbort = (): void => finish(new NetError('cancelled', 'called off'));
-		const timer = setTimeout(failed, timeoutMs);
-		channel.onopen = () => finish();
-		channel.onclose = failed;
-		signal.addEventListener('abort', onAbort, { once: true });
-	});
-}
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));

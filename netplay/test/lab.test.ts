@@ -107,17 +107,44 @@ describe('a match over an impaired datagram link', () => {
 		lab.dispose();
 	});
 
-	it.each([LOCKSTEP, ROLLBACK])('a three-second outage costs one resync and the match goes on (%o)', (tuning) => {
+	it.each([LOCKSTEP, ROLLBACK])('a three-second outage costs the wait and nothing else (%o)', (tuning) => {
 		const { lab } = world({ seed: 'long-outage', impair: PRESETS.good, machines: [1, 1], tuning });
 		lab.run(3000);
 		lab.cut('m0', 'm1');
 		lab.run(3000);
 		lab.heal('m0', 'm1');
 		lab.run(8000);
-		const report = sound(lab.report());
-		expect(report.machines.map((machine) => machine.jumps)).toEqual([1, 1]);
-		expect(report.truthThrough).toBe(report.verifiedThrough);
-		expect(report.verifiedThrough).toBeGreaterThan(600);
+		expect(undisturbed(lab.report()).verifiedThrough).toBeGreaterThan(600);
+		lab.dispose();
+	});
+
+	it.each([
+		{ machines: [1, 1], tuning: LOCKSTEP },
+		{ machines: [1, 1], tuning: ROLLBACK },
+		{ machines: [1, 1, 1], tuning: ROLLBACK },
+		{ machines: [1, 1], tuning: undefined },
+	])('waits out a nine-second outage and goes on from the same frame: $machines, $tuning', ({ machines, tuning }) => {
+		const { lab } = world({ seed: 'outage', impair: PRESETS.good, machines, tuning, peerTimeoutMs: 20_000 });
+		lab.run(12_000);
+		const before = lab.machine('m1').session.inputDelay;
+		const others = lab.peerIds.filter((id) => id !== 'm1');
+		for (const id of others) lab.cut(id, 'm1');
+		lab.run(1500);
+		expect(lab.machine('m0').connections).toEqual([]);
+		lab.run(1000);
+		expect(lab.machine('m0').connections).toEqual(['interrupted m1']);
+		expect(lab.machine('m0').session.peerStats('m1')).toMatchObject({ interrupted: true, timeoutMs: 20_000 });
+		lab.run(6500);
+		for (const id of others) lab.heal(id, 'm1');
+		lab.run(12_000);
+		const report = undisturbed(lab.report());
+		expect(report.verifiedThrough).toBeGreaterThan(1250);
+		for (const id of others) expect(lab.machine(id).connections).toEqual(['interrupted m1', 'resumed m1']);
+		expect(lab.machine('m1').connections.toSorted()).toEqual(
+			[...others.map((id) => `interrupted ${id}`), ...others.map((id) => `resumed ${id}`)].toSorted()
+		);
+		expect(lab.machine('m0').session.peerStats('m1')!.pingMs).toBeLessThan(200);
+		expect(lab.machine('m1').session.inputDelay).toBeLessThanOrEqual(before + 1);
 		lab.dispose();
 	});
 
@@ -292,6 +319,17 @@ describe('a machine leaving the match', () => {
 		lab.dispose();
 	});
 
+	it('a guest that comes back after it was ruled out is told so', () => {
+		const { lab } = world({ seed: 'too-late', impair: PRESETS.good, machines: [1, 1, 1], tuning: ROLLBACK });
+		lab.run(3000);
+		lab.machine('m2').freeze();
+		lab.run(14_000);
+		lab.machine('m2').thaw();
+		lab.run(500);
+		expect(sound(lab.report()).machines.map((machine) => machine.peersLost)).toEqual([['m2'], ['m2'], ['m2']]);
+		lab.dispose();
+	});
+
 	it('the host vanishing hands the match to the next machine, on one checkpoint', () => {
 		const { lab } = world({ seed: 'host-crash', impair: PRESETS.good, machines: [1, 1, 1], tuning: ROLLBACK });
 		lab.run(3000);
@@ -378,6 +416,22 @@ describe('a machine that only watches', () => {
 	});
 });
 
+describe('a watcher that lost time', () => {
+	it.each([{ tuning: ROLLBACK }, { tuning: LOCKSTEP }])('catches up with the match: $tuning', ({ tuning }) => {
+		const { lab } = world({ seed: 'late', impair: PRESETS.good, machines: [1, 1, 0], tuning });
+		lab.run(3000);
+		lab.machine('m2').freeze();
+		lab.run(6000);
+		lab.machine('m2').thaw();
+		const behind = () => lab.machine('m0').sim!.fullState!.tick - lab.machine('m2').sim!.fullState!.tick;
+		expect(behind()).toBeGreaterThan(300);
+		lab.run(6000);
+		expect(behind()).toBeLessThan(45);
+		undisturbed(lab.report());
+		lab.dispose();
+	});
+});
+
 describe('machines that do not tick alike', () => {
 	it('144 Hz, 30 Hz and 60 Hz displays run one 60 Hz match', () => {
 		const { lab } = world({
@@ -414,16 +468,14 @@ describe('machines that do not tick alike', () => {
 		lab.dispose();
 	});
 
-	it('a machine frozen for three seconds wakes into the resync that was waiting for it', () => {
+	it('a machine frozen for three seconds goes on from the frame it fell asleep on', () => {
 		const { lab } = world({ seed: 'thaw', impair: PRESETS.good, machines: [1, 1], tuning: ROLLBACK });
 		lab.run(3000);
 		lab.machine('m1').freeze();
 		lab.run(3000);
 		lab.machine('m1').thaw();
 		lab.run(8000);
-		const report = sound(lab.report());
-		expect(report.machines.map((machine) => machine.jumps)).toEqual([1, 1]);
-		expect(report.verifiedThrough).toBeGreaterThan(600);
+		expect(undisturbed(lab.report()).verifiedThrough).toBeGreaterThan(600);
 		lab.dispose();
 	});
 });

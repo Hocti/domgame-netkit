@@ -8,6 +8,7 @@
 // until every peer's input for it exists, and a peer that walks out does not hang the rest.
 import { describe, it, expect, vi } from 'vitest';
 import {
+	MatchChannel,
 	MatchSession,
 	INPUT_DELAY,
 	PAUSE_SYNC_RETRY_MS,
@@ -19,6 +20,7 @@ import {
 	type MatchLink,
 	type MatchPacketInfo,
 } from '../src/index.js';
+import { encodeInputPacket, encodeInputRelay } from '@domgame-netkit/framesync';
 import { ip, room, stickCfg as cfg, stickGame, type StickConfig, type StickInput } from './fixtures.js';
 
 type StickSession = MatchSession<StickConfig, StickInput>;
@@ -159,10 +161,10 @@ describe('the match start handshake', () => {
 			expect(late.stage).toBe('running');
 
 			// And it stops once the match exists, rather than announcing it forever.
-			const sent = vi.fn();
-			links.A!.onMessage(sent);
+			const sent: string[] = [];
+			links.B!.onMessage((_from, _ch, data) => sent.push(new TextDecoder().decode(data)));
 			vi.advanceTimersByTime(2000);
-			expect(sent).not.toHaveBeenCalled();
+			expect(sent.filter((text) => text.includes('"t":"i"'))).toEqual([]);
 			host.dispose();
 			late.dispose();
 		} finally {
@@ -242,6 +244,48 @@ describe('the input exchange', () => {
 			// Both seats, and identical on both machines — which is the whole property.
 			expect(s.inputsFor(INPUT_DELAY)).toEqual([ip(4), ip(-2, 1, true)]);
 		}
+	});
+
+	it('takes nothing from a packet that claims the impossible, and goes on sending', () => {
+		const { links, mk } = pair();
+		const host = mk('A', cfg('seed', 2));
+		const guest = mk('B', cfg('seed', 2));
+		host.declareReady();
+		guest.declareReady();
+		const claim = (headFrame: number, acked: number): void => {
+			const payload = encodeInputPacket({
+				headFrame,
+				slots: [1],
+				frames: [[ip(1)]],
+				codec: stickGame.inputCodec,
+			});
+			const packet = encodeInputRelay({ originPeer: 1, timeline: 0, watermarks: [acked, acked], payload });
+			links.B!.send('all', MatchChannel.input, packet, false);
+		};
+		claim(1_000_000_000, 0);
+		expect(host.partialRowFor(1_000_000_000)).toBeUndefined();
+		expect(host.frameAdvantage).toBe(0);
+		expect(host.peerStats('B')!.framesAhead).toBe(0);
+
+		// "I hold a million of your rows": believed, the host would never send one of them again.
+		claim(INPUT_DELAY, 1_000_000);
+		host.sendLocalInput(0, [ip(4), ip(0)]);
+		expect(host.peerStats('B')!.framesUnacked).toBe(1);
+	});
+
+	it('knows how every other machine is doing, and nothing of itself or a stranger', () => {
+		const { host, guest, drop } = running();
+		expect(host.peerStats('A')).toBeUndefined();
+		expect(host.peerStats('nobody')).toBeUndefined();
+		host.sendLocalInput(0, [ip(4), ip(0)]);
+		expect(host.peerStats('B')).toMatchObject({ interrupted: false, framesUnacked: 1 });
+		host.flush();
+		guest.sendLocalInput(0, [ip(0), ip(1)]);
+		guest.flush();
+		expect(host.peerStats('B')).toMatchObject({ interrupted: false, framesUnacked: 0 });
+		drop('B');
+		host.dropPeer('B');
+		expect(host.peerStats('B')).toBeUndefined();
 	});
 
 	it('supports explicit 0/0 lockstep without inventing a bootstrap frame', () => {
@@ -1293,7 +1337,7 @@ describe('the auto-tuner, wired into a running match', () => {
 			host.onTuning((d) => seen.push(d));
 
 			// One full pulse/beat round trip, with the test — not the transport — deciding how
-			// much time passed in between. A big, sustained jump (300 ms, held steady) is what
+			// much time passed in between. A big, sustained jump (800 ms, held steady) is what
 			// makes "the auto-tuner moves at all" and "it needs to be asked twice" both checkable
 			// without pinning the test to the exact EWMA arithmetic step by step.
 			const roundTrip = (rttMs: number) => {
@@ -1309,7 +1353,7 @@ describe('the auto-tuner, wired into a running match', () => {
 				host.sendLocalInput(at.frame, [ip(0), ip(0)]);
 			};
 
-			for (let i = 0; i < 6; i++) roundTrip(300);
+			for (let i = 0; i < 6; i++) roundTrip(800);
 
 			// Never on the very first opportunity — the whole point of the hysteresis.
 			expect(seen[0]).toBe(INPUT_DELAY);

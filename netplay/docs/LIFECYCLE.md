@@ -14,5 +14,11 @@
    `runner.dropPeer(id)` — on the host that also tells every machine and puts the match on one
    confirmed frame, so the departed seat goes idle on the same frame everywhere. On a host's
    departure try `session.migrateHost(successor)`, else end the match.
-6. Leaving: `session.declareLeaving()`, then `runner.dispose()` (disposes the session) before the
+6. A machine whose network fails goes silent: `onConnection` says so after two seconds, the match
+   waits, and `onPeerLost` ends the wait after `peerTimeoutMs` (12 s by default). Where the
+   transport brings a player back (`P2pLobby`'s `resumeMs`), set `peerTimeoutMs` seven seconds
+   longer: a browser takes five or six to notice, and only then does `resumeMs` start. Every input sent meanwhile arrives then, and the match goes on from the same
+   frame with no jump. A machine that comes back after the match gave up on it is told so:
+   `onPeerLost` with its own id. The match is over for it; take it out.
+7. Leaving: `session.declareLeaving()`, then `runner.dispose()` (disposes the session) before the
    transport.

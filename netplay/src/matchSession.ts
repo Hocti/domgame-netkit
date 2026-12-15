@@ -70,8 +70,10 @@ import {
 	HOLD_INTERVAL,
 	HOLD_THRESHOLD,
 	INPUT_DELAY,
+	INTERRUPTED_MS,
 	PAUSE_SYNC_RETRY_MS,
 	PEER_TIMEOUT_MS,
+	PROBE_MS,
 	PULSE_LEAD,
 	PULSE_MS,
 	REDUNDANCY_TCP,
@@ -79,6 +81,7 @@ import {
 	RESYNC_COOLDOWN_MS,
 	ROLLBACK_FRAMES,
 	SKEW_SMOOTHING,
+	STALL_SILENT_MS,
 	STALL_STUCK_MS,
 	UI_MAX_TUNING_FRAMES,
 } from './tuning';
@@ -89,6 +92,8 @@ const CH_BULK = MatchChannel.bulk;
 
 /** Own samples kept behind the oldest one still being repeated — see `MatchSession.encode`. */
 const SENT_SLACK_FRAMES = 32;
+/** Ten minutes at 60 Hz. No peer gets that far ahead by playing, so a packet that says so is wrong. */
+const MAX_ROWS_AHEAD = 36_000;
 
 /** "I have stopped, at my frame `f`." Anyone may send it; see {@link MatchSession.requestPause}. */
 type PauseMsg = { t: 'p'; f: number };
@@ -122,6 +127,21 @@ type ControlMsg = PauseMsg | SyncMsg | SyncAckMsg | SyncedMsg | ResumeMsg | Step
  * or it stopped answering the pulse and was ruled gone.
  */
 export type PeerLostReason = 'left' | 'timeout';
+
+/** How one other machine is doing right now — for a connection indicator. See {@link MatchSession.peerStats}. */
+export type PeerStats = {
+	/** Smoothed round trip, once measured. */
+	pingMs?: number;
+	/** Not heard for {@link INTERRUPTED_MS} or more. */
+	interrupted: boolean;
+	silentMs: number;
+	/** At this much silence the machine is ruled out of the match. */
+	timeoutMs: number;
+	/** Frames this machine runs ahead of it, smoothed; negative when behind. */
+	framesAhead: number;
+	/** This machine's input rows it has not acknowledged. */
+	framesUnacked: number;
+};
 
 /** What every machine knows about the pause it is sitting in — see {@link MatchSession.pause}. */
 export type PauseInfo = {
@@ -179,6 +199,12 @@ export type MatchSessionOpts<Config extends MatchConfigShape, Input> = {
 	 */
 	autoTuning?: { delay?: boolean; rollback?: boolean };
 	term?: () => number;
+	/**
+	 * How long a machine may be silent in a running match before it is out of it. Default
+	 * {@link PEER_TIMEOUT_MS}. Longer where the transport gets a player back after an outage
+	 * (`P2pLobby`'s `resumeMs`), and the same on every machine.
+	 */
+	peerTimeoutMs?: number;
 	/** Optional developer tooling — see `observer.ts`. The session behaves identically without. */
 	observer?: MatchObserver;
 };
@@ -317,6 +343,7 @@ export class MatchSession<Config extends MatchConfigShape = MatchConfigShape, In
 	private stateAtFn?: (frame: number) => unknown;
 
 	private onPeerLostCb?: (id: string, wasHost: boolean, why: PeerLostReason) => void;
+	private onConnectionCb?: (id: string, state: 'interrupted' | 'resumed') => void;
 	private onDesyncCb?: (frame: number, mine: number, theirs: number) => void;
 	private onTuningCb?: (inputDelay: number, rollbackFrames: number) => void;
 
@@ -375,8 +402,10 @@ export class MatchSession<Config extends MatchConfigShape = MatchConfigShape, In
 			frameDurationMs: opts.game.frameMs,
 			clock: opts.clock,
 			pulseMs: PULSE_MS,
+			probeMs: PROBE_MS,
+			interruptedMs: INTERRUPTED_MS,
 			pulseLeadFrames: PULSE_LEAD,
-			peerTimeoutMs: PEER_TIMEOUT_MS,
+			peerTimeoutMs: opts.peerTimeoutMs ?? PEER_TIMEOUT_MS,
 			handshakeTimeoutMs: HANDSHAKE_TIMEOUT_MS,
 			maxTuningFrames: UI_MAX_TUNING_FRAMES,
 		});
@@ -391,6 +420,7 @@ export class MatchSession<Config extends MatchConfigShape = MatchConfigShape, In
 		});
 		this.pulse.setAutoTuning({ delay: true, ...opts.autoTuning });
 		this.pulse.onActivity((id, at) => this.observer.peerActivity?.(id, at));
+		this.pulse.onContact((id, inContact) => this.onConnectionCb?.(id, inContact ? 'resumed' : 'interrupted'));
 		this.pulse.onPeerLost((id) => this.declareGone(id));
 		this.pulse.onHashMismatch((frame, mine, theirs) => {
 			this.observer.pulseMismatch?.(frame, mine, theirs);
@@ -864,9 +894,47 @@ export class MatchSession<Config extends MatchConfigShape = MatchConfigShape, In
 	/**
 	 * A machine is out of the match. `wasHost` because losing the host is a different problem, and
 	 * `why` because "Bob lost connection" and "Bob left the match" are different things to be told.
+	 * `id` may be this machine's own: it was silent for too long, and the others went on without it.
 	 */
 	onPeerLost(cb: (id: string, wasHost: boolean, why: PeerLostReason) => void): void {
 		this.onPeerLostCb = cb;
+	}
+
+	/**
+	 * A machine has gone silent, or is heard again — for telling the players what they are waiting
+	 * for. It is still in the match: {@link onPeerLost} is what says it is not, and no `resumed`
+	 * comes before that.
+	 */
+	onConnection(cb: (id: string, state: 'interrupted' | 'resumed') => void): void {
+		this.onConnectionCb = cb;
+	}
+
+	/** Undefined for this machine itself and for one that is not, or no longer, in the match. */
+	peerStats(id: string): PeerStats | undefined {
+		const peer = this.peerIds.indexOf(id);
+		if (peer < 0 || peer === this.peerIndex || this.gone.has(id)) return undefined;
+		const silentMs = this.pulse.silentMs(id);
+		const seated = this.slotsByPeer[peer]!.length > 0 && this.localSlots.length > 0;
+		return {
+			pingMs: this.pulse.pings()[id],
+			interrupted: silentMs >= INTERRUPTED_MS,
+			silentMs,
+			timeoutMs: this.pulse.timeoutMs,
+			framesAhead: this.skew[peer] ?? 0,
+			framesUnacked: seated ? Math.max(0, this.sentTo - this.ackMatrix[peer]![this.peerIndex]!) : 0,
+		};
+	}
+
+	/**
+	 * How many frames past the live one could run at once, every seat's input being in. A machine
+	 * that plays is never far from zero; one that only watches may have fallen behind.
+	 */
+	get framesReady(): number {
+		let ready = Number.POSITIVE_INFINITY;
+		for (let peer = 0; peer < this.peerIds.length; peer++)
+			if (this.slotsByPeer[peer]!.length > 0 && !this.gone.has(this.peerIds[peer]!))
+				ready = Math.min(ready, this.watermarks[peer]!);
+		return Number.isFinite(ready) ? Math.max(0, ready - this.liveFrame) : 0;
 	}
 
 	/**
@@ -1144,9 +1212,20 @@ export class MatchSession<Config extends MatchConfigShape = MatchConfigShape, In
 		// Restart the measurement whether or not the resync is actually taken: a cooled-down attempt
 		// that is refused must wait the full window again rather than re-fire on the very next frame.
 		this.stalledSince = now;
+		if (this.seatedPeerSilent()) return;
 		if (now - this.lastResyncAt < RESYNC_COOLDOWN_MS) return;
 		this.observer.stuck?.(this.stuckReport(frame));
 		this.requestResync('stuck');
+	}
+
+	private seatedPeerSilent(): boolean {
+		return this.peerIds.some(
+			(id, peer) =>
+				peer !== this.peerIndex &&
+				!this.gone.has(id) &&
+				this.slotsByPeer[peer]!.length > 0 &&
+				this.pulse.silentMs(id) >= STALL_SILENT_MS
+		);
 	}
 
 	/** A frame really ran — whatever the match was waiting for, it is not waiting any more. */
@@ -1619,6 +1698,7 @@ export class MatchSession<Config extends MatchConfigShape = MatchConfigShape, In
 			// A disconnect ruling is authoritative for the rest of this match. An already-buffered
 			// packet from that machine must not revive one of its seats on just one peer.
 			if (this.gone.has(from)) return;
+			this.pulse.noteAlive(from);
 			this.decode(from, data);
 			return;
 		}
@@ -1787,13 +1867,16 @@ export class MatchSession<Config extends MatchConfigShape = MatchConfigShape, In
 			maxSlots: this.owners.length,
 			maxBytes: this.link.maxUnreliableBytes - inputRelayHeaderBytes(this.peerIds.length),
 		});
-		if (!packet) return;
+		if (!packet || packet.headFrame > this.floor + MAX_ROWS_AHEAD) return;
 		this.heads[relay.originPeer] = Math.max(this.heads[relay.originPeer]!, packet.headFrame);
 		// An acknowledgement only ever grows on one timeline, so a datagram that was overtaken on
 		// the way must not take one back.
 		const acks = this.ackMatrix[relay.originPeer]!;
 		for (let peer = 0; peer < acks.length; peer++) {
-			const ack = relay.watermarks[peer]!;
+			// Nobody holds a row of this machine's that it has not sent: believing it would stop the
+			// row from ever being sent again.
+			const ack =
+				peer === this.peerIndex ? Math.min(relay.watermarks[peer]!, this.sentTo) : relay.watermarks[peer]!;
 			if (ack <= acks[peer]!) continue;
 			acks[peer] = ack;
 			if (peer === this.peerIndex) this.packetStale = true;

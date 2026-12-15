@@ -5,7 +5,7 @@ import { PostgresStore, RedisStore, neonHttpCall, upstashCall } from '../src/sto
  * The server on a request-scoped serverless platform. Functions there share no memory between
  * requests, so the store must be a shared one — either:
  *
- * - Postgres on Neon: `DATABASE_URL`, its tables made once with `pnpm migrate:postgres`;
+ * - Postgres on Neon: `DATABASE_URL`; its tables are made on first use;
  * - Redis on Upstash: `KV_REST_API_URL` / `KV_REST_API_TOKEN` (or `UPSTASH_REDIS_REST_URL` /
  *   `UPSTASH_REDIS_REST_TOKEN`), which wins when both are set.
  *

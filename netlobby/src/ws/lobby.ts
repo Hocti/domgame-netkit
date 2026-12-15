@@ -228,6 +228,11 @@ export class WsLobby extends BaseLobby implements INetLobby {
 		return this.mesh?.linkOf(id) ?? 'none';
 	}
 
+	/** The direct connection to a peer, for reading its statistics. */
+	connectionTo(id: PeerId): RTCPeerConnection | undefined {
+		return this.mesh?.connectionOf(id);
+	}
+
 	/** Every peer in the room and its current lane, for a diagnostics table. */
 	links(): { id: PeerId; link: RtcLink }[] {
 		const self = this._self?.id;
@@ -255,6 +260,7 @@ export class WsLobby extends BaseLobby implements INetLobby {
 			retryMs: rtc.retryMs,
 			maxRetries: rtc.maxRetries,
 			maxQueuedBytes: rtc.maxQueuedBytes,
+			disconnectGraceMs: rtc.disconnectGraceMs,
 			factory: rtc.factory,
 			// Signalling rides the control socket that is already open. No second server, no second
 			// address in the connect form, and nothing to configure that can be configured wrongly.
@@ -522,6 +528,8 @@ export type WsLobbyRtcOpts = {
 	maxRetries?: number;
 	/** Drop rather than queue once a channel is this far behind. Default 64 KiB. */
 	maxQueuedBytes?: number;
+	/** How long an open path may stay `disconnected` before it is rebuilt. Default 4 s. */
+	disconnectGraceMs?: number;
 	/** Test seam: build the peer connection some other way. Lets the suite run a mesh in node. */
 	factory?: RtcFactory;
 };

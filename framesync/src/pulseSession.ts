@@ -34,6 +34,10 @@ export type PulseSessionOptions<State> = {
 	frameDurationMs: number;
 	clock?: SessionClock;
 	pulseMs?: number;
+	/** How often every peer's round trip is measured, and shown to be there. Default `pulseMs`. */
+	probeMs?: number;
+	/** How long a peer may be silent before {@link PulseSession.onContact} reports it. Default 2000. */
+	interruptedMs?: number;
 	pulseLeadFrames?: number;
 	peerTimeoutMs?: number;
 	handshakeTimeoutMs?: number;
@@ -41,6 +45,9 @@ export type PulseSessionOptions<State> = {
 };
 
 type Rtt = { srtt: number; rttvar: number };
+/** A round trip this long is an outage being waited out, not the latency of the link. */
+const OUTAGE_SAMPLE_MS = 2000;
+
 type AutoTrack = { value: number; streak: number };
 
 const encoder = new TextEncoder();
@@ -79,6 +86,8 @@ export class PulseSession<State> {
 	private readonly frameDurationMs: number;
 	private readonly clock: SessionClock;
 	private readonly pulseMs: number;
+	private readonly probeMs: number;
+	private readonly interruptedMs: number;
 	private readonly pulseLeadFrames: number;
 	private readonly peerTimeoutMs: number;
 	private readonly handshakeTimeoutMs: number;
@@ -90,6 +99,12 @@ export class PulseSession<State> {
 	private sequence = 0;
 	private lastPulseAt: number;
 	private lastTickAt: number;
+	private lastProbeAt: number;
+	/** Silence before this is this machine's own: it was not running to hear anybody. */
+	private listeningFrom: number;
+	private readonly interrupted = new Set<string>();
+	/** Round trips begun before this, per peer, were held up by an outage. */
+	private readonly outageUntil = new Map<string, number>();
 	private readonly aliveAt = new Map<string, number>();
 	private readonly gone = new Set<string>();
 	private readonly rtt = new Map<string, Rtt>();
@@ -105,6 +120,7 @@ export class PulseSession<State> {
 	private wantedHash: { frame: number; hash: number } | null = null;
 	private onTuningCallback?: (tuning: ScheduledTuning) => void;
 	private onPeerLostCallback?: (id: string, wasHost: boolean) => void;
+	private onContactCallback?: (id: string, inContact: boolean) => void;
 	private onActivityCallback?: (id: string, at: number) => void;
 	private onHashCallback?: (frame: number, mine: number, theirs: number) => void;
 
@@ -119,6 +135,8 @@ export class PulseSession<State> {
 		this.frameDurationMs = options.frameDurationMs;
 		this.clock = options.clock ?? systemSessionClock;
 		this.pulseMs = options.pulseMs ?? 5000;
+		this.probeMs = options.probeMs ?? this.pulseMs;
+		this.interruptedMs = options.interruptedMs ?? 2000;
 		this.pulseLeadFrames = options.pulseLeadFrames ?? 60;
 		this.peerTimeoutMs = options.peerTimeoutMs ?? this.pulseMs * 2 + 2000;
 		this.handshakeTimeoutMs = options.handshakeTimeoutMs ?? 60000;
@@ -129,7 +147,9 @@ export class PulseSession<State> {
 		for (const id of this.peerIds) this.aliveAt.set(id, now);
 		this.lastPulseAt = now;
 		this.lastTickAt = now;
-		this.cancelTimer = this.clock.repeat(() => this.tick(), this.pulseMs);
+		this.lastProbeAt = now;
+		this.listeningFrom = now;
+		this.cancelTimer = this.clock.repeat(() => this.tick(), Math.min(this.pulseMs, this.probeMs));
 		if (this.isHost) this.publishPulse();
 	}
 
@@ -170,6 +190,24 @@ export class PulseSession<State> {
 
 	onPeerLost(callback: (id: string, wasHost: boolean) => void): void {
 		this.onPeerLostCallback = callback;
+	}
+
+	/**
+	 * A peer in a running match has gone silent, or is heard again. Silence past `peerTimeoutMs` ends
+	 * in {@link onPeerLost} instead.
+	 */
+	onContact(callback: (id: string, inContact: boolean) => void): void {
+		this.onContactCallback = callback;
+	}
+
+	/** How long ago this peer was last heard, leaving out time this machine itself was not running. */
+	silentMs(id: string): number {
+		const heard = Math.max(this.aliveAt.get(id) ?? 0, this.listeningFrom);
+		return Math.max(0, this.clock.wallNow() - heard);
+	}
+
+	get timeoutMs(): number {
+		return this.peerTimeoutMs;
 	}
 
 	onActivity(callback: (id: string, at: number) => void): void {
@@ -245,6 +283,7 @@ export class PulseSession<State> {
 	dropPeer(id: string): void {
 		this.gone.add(id);
 		this.rtt.delete(id);
+		this.interrupted.delete(id);
 	}
 
 	/**
@@ -258,19 +297,34 @@ export class PulseSession<State> {
 
 	tick(): void {
 		const now = this.clock.wallNow();
-		if (this.lastTickAt && now - this.lastTickAt > this.peerTimeoutMs) {
-			for (const id of this.aliveAt.keys()) this.aliveAt.set(id, now);
-			this.lastPulseAt = now;
-		}
+		const asleep = now - this.lastTickAt;
+		if (asleep > this.peerTimeoutMs) this.lastPulseAt = now;
+		if (asleep > this.interruptedMs) this.listeningFrom = now;
 		this.lastTickAt = now;
+		this.checkLiveness();
+		this.checkContact();
+		if (now - this.lastProbeAt >= this.probeMs) {
+			this.lastProbeAt = now;
+			this.probePeers();
+		}
 		if (now - this.lastPulseAt < this.pulseMs) return;
 		this.lastPulseAt = now;
 		if (this.isHost) {
 			const next = this.nextTuning();
 			this.publishPulse(next.delayFrames, next.rollbackFrames);
 		}
-		this.probePeers();
-		this.checkLiveness();
+	}
+
+	private checkContact(): void {
+		if (this.stage() !== 'running') return;
+		for (const id of this.peerIds) {
+			if (id === this.port.selfId || this.gone.has(id)) continue;
+			const out = this.silentMs(id) >= this.interruptedMs;
+			if (out === this.interrupted.has(id)) continue;
+			if (out) this.interrupted.add(id);
+			else this.interrupted.delete(id);
+			this.onContactCallback?.(id, !out);
+		}
 	}
 
 	dispose(): void {
@@ -335,17 +389,27 @@ export class PulseSession<State> {
 
 	private sampleRtt(from: string, sequence: number): void {
 		const sent = this.sentAt.get(sequence);
-		if (sent === undefined) return;
-		const sample = this.clock.monotonicNow() - sent;
-		const previous = this.rtt.get(from);
-		if (!previous) {
-			this.rtt.set(from, { srtt: sample, rttvar: sample / 2 });
+		if (sent !== undefined) this.sampleFrom(from, sent);
+	}
+
+	private sampleFrom(from: string, sent: number): void {
+		if (sent < (this.outageUntil.get(from) ?? Number.NEGATIVE_INFINITY)) return;
+		const now = this.clock.monotonicNow();
+		const sample = now - sent;
+		if (sample > OUTAGE_SAMPLE_MS) {
+			this.outageUntil.set(from, now);
 			return;
 		}
-		this.rtt.set(from, {
-			rttvar: previous.rttvar + 0.25 * (Math.abs(previous.srtt - sample) - previous.rttvar),
-			srtt: previous.srtt + 0.125 * (sample - previous.srtt),
-		});
+		const previous = this.rtt.get(from);
+		this.rtt.set(
+			from,
+			previous
+				? {
+						rttvar: previous.rttvar + 0.25 * (Math.abs(previous.srtt - sample) - previous.rttvar),
+						srtt: previous.srtt + 0.125 * (sample - previous.srtt),
+					}
+				: { srtt: sample, rttvar: sample / 2 }
+		);
 	}
 
 	private probePeers(): void {
@@ -367,14 +431,7 @@ export class PulseSession<State> {
 		const sent = this.probeSentAt.get(key);
 		if (sent === undefined) return;
 		this.probeSentAt.delete(key);
-		const sample = this.clock.monotonicNow() - sent;
-		const previous = this.rtt.get(from);
-		if (!previous) this.rtt.set(from, { srtt: sample, rttvar: sample / 2 });
-		else
-			this.rtt.set(from, {
-				rttvar: previous.rttvar + 0.25 * (Math.abs(previous.srtt - sample) - previous.rttvar),
-				srtt: previous.srtt + 0.125 * (sample - previous.srtt),
-			});
+		this.sampleFrom(from, sent);
 		this.pairwiseRows = { ...this.pairwiseRows, [this.port.selfId]: { ...this.pings() } };
 	}
 
@@ -436,10 +493,9 @@ export class PulseSession<State> {
 	}
 
 	private checkLiveness(): void {
-		const now = this.clock.wallNow();
 		const timeout = this.stage() === 'running' ? this.peerTimeoutMs : this.handshakeTimeoutMs;
-		for (const [id, seenAt] of this.aliveAt) {
-			if (id === this.port.selfId || this.gone.has(id) || now - seenAt <= timeout) continue;
+		for (const id of this.peerIds) {
+			if (id === this.port.selfId || this.gone.has(id) || this.silentMs(id) <= timeout) continue;
 			if (!this.isHost && id !== this.hostId) continue;
 			this.declareGone(id);
 		}
