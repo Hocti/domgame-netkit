@@ -69,6 +69,8 @@ export type MatchLabOptions<Config extends MatchConfigShape, State extends Ticke
 	topology?: 'mesh' | 'relay';
 	maxUnreliableBytes?: number;
 	tuning?: { inputDelay: number; rollbackFrames: number };
+	/** The host's auto-tuner. Default: off when `tuning` is given, so a scenario runs on the numbers it names. */
+	autoTuning?: { delay?: boolean; rollback?: boolean };
 	/**
 	 * How far a frame as first shown sat from the frame as confirmed, in the game's own units (a
 	 * paddle's distance, say). Asked once per confirmed frame; leave unset to skip the measure.
@@ -263,6 +265,7 @@ export class LabMachine<Config extends MatchConfigShape, State extends TickedSta
 			config: options.config,
 			clock,
 			initialTuning: options.tuning,
+			autoTuning: options.autoTuning ?? (options.tuning ? { delay: false, rollback: false } : undefined),
 			observer,
 		});
 		this.runner = new MatchRunner<State, Input, Simulatable<State, Input>, Config>({

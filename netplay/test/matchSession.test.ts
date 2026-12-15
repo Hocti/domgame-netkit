@@ -13,6 +13,7 @@ import {
 	PAUSE_SYNC_RETRY_MS,
 	PULSE_MS,
 	MAX_TUNING_FRAMES,
+	UI_MAX_TUNING_FRAMES,
 	autoTuning,
 	seatOwners,
 	type MatchLink,
@@ -286,6 +287,63 @@ describe('the input exchange', () => {
 		guest.sendLocalInput(0, [ip(0), ip(-2, 1, true)]);
 		guest.flush();
 		expect(guest.partialRowFor(INPUT_DELAY)).toEqual([ip(4), ip(-2, 1, true)]);
+	});
+
+	it('sends every row on the reliable channel too, so input every datagram lost still arrives', () => {
+		const { links } = room(['A', 'B']);
+		const sent = { datagrams: 0, reliable: 0 };
+		// Every datagram is lost; only the reliable channel gets through.
+		const lossy = (link: MatchLink): MatchLink => ({
+			...link,
+			send: (to, ch, data, reliable) => {
+				if (ch === 0) sent[reliable ? 'reliable' : 'datagrams']++;
+				if (ch === 0 && !reliable) return;
+				link.send(to, ch, data, reliable);
+			},
+		});
+		const options = { hostId: 'A', peerIds: ['A', 'B'], owners: seatOwners(['A', 'B'], 0), config: cfg('seed', 2) };
+		const host = new MatchSession({ game: stickGame, ...options, link: lossy(links.A!), isHost: true });
+		const guest = new MatchSession({ game: stickGame, ...options, link: lossy(links.B!), isHost: false });
+		host.declareReady();
+		guest.declareReady();
+		for (let f = 0; f < 20; f++) {
+			host.sendLocalInput(f, [ip(f % 5), ip(0)]);
+			guest.sendLocalInput(f, [ip(0), ip(f % 3)]);
+			// The reliable copy goes out on the flush, whether or not anything was sampled since.
+			host.flush();
+			guest.flush();
+		}
+		for (let f = INPUT_DELAY; f < INPUT_DELAY + 20; f++) {
+			const k = f - INPUT_DELAY;
+			expect(guest.inputsFor(f)).toEqual([ip(k % 5), ip(k % 3)]);
+			expect(host.inputsFor(f)).toEqual(guest.inputsFor(f));
+		}
+		expect(sent.datagrams).toBeGreaterThan(0);
+		expect(sent.reliable).toBeGreaterThan(0);
+	});
+
+	it('sends no second copy when datagrams are off: every packet already goes reliably', () => {
+		const { links } = room(['A', 'B']);
+		let reliable = 0;
+		const counted = (link: MatchLink): MatchLink => ({
+			...link,
+			unreliableOk: false,
+			send: (to, ch, data, r) => {
+				if (ch === 0 && r) reliable++;
+				link.send(to, ch, data, r);
+			},
+		});
+		const options = { hostId: 'A', peerIds: ['A', 'B'], owners: seatOwners(['A', 'B'], 0), config: cfg('seed', 2) };
+		const host = new MatchSession({ game: stickGame, ...options, link: counted(links.A!), isHost: true });
+		const guest = new MatchSession({ game: stickGame, ...options, link: counted(links.B!), isHost: false });
+		host.declareReady();
+		guest.declareReady();
+		host.sendLocalInput(0, [ip(1), ip(0)]);
+		guest.sendLocalInput(0, [ip(0), ip(2)]);
+		host.flush();
+		guest.flush();
+		expect(host.inputsFor(INPUT_DELAY)).toEqual([ip(1), ip(2)]);
+		expect(reliable).toBe(0);
 	});
 
 	it('repairs a dropped packet with the next one rather than a retransmission', () => {
@@ -1200,7 +1258,9 @@ describe('the auto-tuner, wired into a running match', () => {
 		const seen: number[] = [];
 		try {
 			const { host, step, at } = running();
-			host.setAutoTuning({ delay: true });
+			// Automatic by default: nobody has to ask for it.
+			expect(host.autoDelay).toBe(true);
+			expect(host.autoRollback).toBe(false);
 			host.onTuning((d) => seen.push(d));
 
 			// One full pulse/beat round trip, with the test — not the transport — deciding how
@@ -1227,6 +1287,9 @@ describe('the auto-tuner, wired into a running match', () => {
 			expect(seen[1]).toBe(INPUT_DELAY);
 			// A link this much slower than the match started on is eventually reflected…
 			expect(seen.at(-1)!).toBeGreaterThan(INPUT_DELAY);
+			// …and with prediction off, the delay alone covers the link — past the two-thirds of the
+			// ceiling it stops at when prediction is there to take the rest.
+			expect(seen.at(-1)!).toBeGreaterThan(Math.floor(UI_MAX_TUNING_FRAMES * (2 / 3)));
 			// …and never backslides while the measured link keeps getting slower.
 			for (let i = 1; i < seen.length; i++) expect(seen[i]).toBeGreaterThanOrEqual(seen[i - 1]!);
 		} finally {

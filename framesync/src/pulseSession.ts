@@ -45,13 +45,12 @@ const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
 /** Delay-first tuning from Jacobson-Karels RTT statistics. */
-export function delayFirstTuning(
-	srttMs: number,
-	rttvarMs: number,
-	frameDurationMs: number,
-	maxFrames: number
-): Tuning {
-	if (![srttMs, rttvarMs, frameDurationMs, maxFrames].every(Number.isFinite) || frameDurationMs <= 0 || maxFrames < 1) {
+export function delayFirstTuning(srttMs: number, rttvarMs: number, frameDurationMs: number, maxFrames: number): Tuning {
+	if (
+		![srttMs, rttvarMs, frameDurationMs, maxFrames].every(Number.isFinite) ||
+		frameDurationMs <= 0 ||
+		maxFrames < 1
+	) {
 		throw new RangeError('delayFirstTuning requires finite non-negative RTT values and positive frame limits.');
 	}
 	const needed = Math.ceil((Math.max(0, srttMs) / 2 + 2 * Math.max(0, rttvarMs)) / frameDurationMs) + 1;
@@ -148,7 +147,8 @@ export class PulseSession<State> {
 
 	/** Adopt a transport-authoritative host change while preserving the running pulse timeline. */
 	adoptHost(hostId: string): void {
-		if (!this.peerIds.includes(hostId) || this.gone.has(hostId)) throw new Error('PulseSession: new host is not active.');
+		if (!this.peerIds.includes(hostId) || this.gone.has(hostId))
+			throw new Error('PulseSession: new host is not active.');
 		this.hostId = hostId;
 		this.isHost = hostId === this.port.selfId;
 		this.pending = null;
@@ -184,7 +184,8 @@ export class PulseSession<State> {
 		if (!this.isHost) return;
 		const delayFrames = boundedFrame(tuning.delayFrames, this.delayFramesValue, this.maxTuningFrames);
 		const rollbackFrames = boundedFrame(tuning.rollbackFrames, this.rollbackFramesValue, this.maxTuningFrames);
-		if (delayFrames === this.delayFramesValue && rollbackFrames === this.rollbackFramesValue && !this.pending) return;
+		if (delayFrames === this.delayFramesValue && rollbackFrames === this.rollbackFramesValue && !this.pending)
+			return;
 		this.publishPulse(delayFrames, rollbackFrames);
 	}
 
@@ -284,9 +285,23 @@ export class PulseSession<State> {
 		const worst = this.worstPeer();
 		if (!worst) return { delayFrames, rollbackFrames };
 		const wanted = delayFirstTuning(worst.srtt, worst.rttvar, this.frameDurationMs, this.maxTuningFrames);
-		if (this.autoDelayValue) delayFrames = this.hysteresis('delay', wanted.delayFrames, delayFrames);
-		if (this.autoRollbackValue)
-			rollbackFrames = this.hysteresis('rollback', wanted.rollbackFrames, rollbackFrames);
+		// With prediction off and held off, nothing covers what the delay leaves: it takes all of it.
+		const alone = !this.autoRollbackValue && rollbackFrames === 0;
+		const delayWanted = alone
+			? Math.min(this.maxTuningFrames, wanted.delayFrames + wanted.rollbackFrames)
+			: wanted.delayFrames;
+		if (this.autoDelayValue) delayFrames = this.hysteresis('delay', delayWanted, delayFrames);
+		// A delay set by hand leaves its own remainder for prediction to cover, not the tuner's.
+		const rollbackWanted = this.autoDelayValue
+			? wanted.rollbackFrames
+			: Math.max(
+					0,
+					Math.min(
+						this.maxTuningFrames - delayFrames,
+						wanted.delayFrames + wanted.rollbackFrames - delayFrames
+					)
+				);
+		if (this.autoRollbackValue) rollbackFrames = this.hysteresis('rollback', rollbackWanted, rollbackFrames);
 		return { delayFrames, rollbackFrames };
 	}
 
@@ -304,10 +319,14 @@ export class PulseSession<State> {
 			this.autoWant[key] = undefined;
 			return current;
 		}
+		// Two readings on the same side of the current value in a row, and the move is to the one
+		// nearer it: a jittery link that wants 25, then 26, then 23 still gets moved, cautiously.
 		const previous = this.autoWant[key];
-		const next = { value: wanted, streak: previous?.value === wanted ? previous.streak + 1 : 1 };
+		const sameSide = !!previous && Math.sign(previous.value - current) === Math.sign(wanted - current);
+		const next = { value: wanted, streak: sameSide ? previous!.streak + 1 : 1 };
 		this.autoWant[key] = next;
-		return next.streak >= 2 ? wanted : current;
+		if (next.streak < 2) return current;
+		return wanted > current ? Math.min(wanted, previous!.value) : Math.max(wanted, previous!.value);
 	}
 
 	private sampleRtt(from: string, sequence: number): void {
@@ -355,10 +374,7 @@ export class PulseSession<State> {
 		this.pairwiseRows = { ...this.pairwiseRows, [this.port.selfId]: { ...this.pings() } };
 	}
 
-	private publishPulse(
-		delayFrames = this.delayFramesValue,
-		rollbackFrames = this.rollbackFramesValue
-	): void {
+	private publishPulse(delayFrames = this.delayFramesValue, rollbackFrames = this.rollbackFramesValue): void {
 		if (!this.isHost) return;
 		const snapshot = this.snapshotFn?.();
 		const effectiveFrame = (snapshot?.frame ?? 0) + this.pulseLeadFrames;
@@ -450,7 +466,8 @@ export function decodePulseMessage(data: Uint8Array): PulseControlMessage | unde
 			: undefined;
 	}
 	if (value.t === 'x') return typeof value.peerId === 'string' ? { t: 'x', peerId: value.peerId } : undefined;
-	if (value.t === 'q' || value.t === 'o') return uint(value.sequence) ? { t: value.t, sequence: value.sequence } : undefined;
+	if (value.t === 'q' || value.t === 'o')
+		return uint(value.sequence) ? { t: value.t, sequence: value.sequence } : undefined;
 	if (value.t !== 'n') return undefined;
 	if (
 		!uint(value.sequence) ||
@@ -497,7 +514,9 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function isNumberRecord(value: unknown): value is Record<string, number> {
-	return isRecord(value) && Object.values(value).every((entry) => typeof entry === 'number' && Number.isFinite(entry));
+	return (
+		isRecord(value) && Object.values(value).every((entry) => typeof entry === 'number' && Number.isFinite(entry))
+	);
 }
 
 function isNumberMatrix(value: unknown): value is Record<string, Record<string, number>> {

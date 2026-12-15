@@ -81,6 +81,20 @@ describe('a match over an impaired datagram link', () => {
 		lab.dispose();
 	});
 
+	it('loses every datagram both ways and still plays: the reliable stream carries every row', () => {
+		// Without it both machines stopped by frame 15 and waited for the stuck watchdog. The
+		// reliable path here pays a retransmit on every packet too, so lockstep gets a delay to match.
+		for (const tuning of [{ inputDelay: 5, rollbackFrames: 0 }, ROLLBACK]) {
+			const { lab, impairer } = world({ seed: 'no-datagrams', impair: PRESETS.good, machines: [1, 1], tuning });
+			const gone = { latencyMs: 40, jitterMs: 10, lossPct: 100, reorderPct: 0, dupPct: 0 };
+			impairer.setLink('m0', 'm1', gone);
+			impairer.setLink('m1', 'm0', gone);
+			lab.run(10_000);
+			expect(undisturbed(lab.report()).verifiedThrough).toBeGreaterThan(400);
+			lab.dispose();
+		}
+	});
+
 	it('rides out a half-second outage on the packets already owed, with no hard jump', () => {
 		const { lab } = world({ seed: 'outage', impair: PRESETS.good, machines: [1, 1], tuning: ROLLBACK });
 		lab.run(3000);

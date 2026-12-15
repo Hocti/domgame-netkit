@@ -20,8 +20,14 @@
 // **After that, the only thing that ever goes out is input** — `MatchChannel.input`, unreliable,
 // asked for as a datagram on the transports that have one (Steam, WebRTC) and quietly sent
 // reliably on the ones that do not (the dev server, any plain WebSocket — `MatchLink.unreliableOk`
-// says which). Input is never retransmitted: each packet carries the last few frames again, so a
-// drop is repaired by the packet already on its way rather than by a round trip nobody can afford.
+// says which, and a game may turn datagrams off by saying false). A datagram is never
+// retransmitted: each packet carries the last few frames again, so a drop is repaired by the
+// packet already on its way rather than by a round trip nobody can afford.
+//
+// **And the same input always goes reliably too.** With datagrams on, every row is also sent once
+// on the reliable channel (`sendReliable`), so a row every datagram lost still arrives — late,
+// but certainly. Whichever copy lands first is the row; a prediction it contradicts is rolled
+// back and re-simulated from it, exactly as for a datagram that was merely late.
 //
 // **What this is not: rollback.** Frame F is simulated when every peer's input for F has arrived,
 // and until then the match waits. That is delay-based lockstep — correct, synchronised, and
@@ -45,6 +51,7 @@ import {
 	decodeInputRelay,
 	encodeInputPacket,
 	encodeInputRelay,
+	inputPacketHeaderBytes,
 	inputRedundancy,
 	inputRelayHeaderBytes,
 	PulseSession,
@@ -166,6 +173,11 @@ export type MatchSessionOpts<Config extends MatchConfigShape, Input> = {
 	config: Config;
 	clock?: SessionClock;
 	initialTuning?: { inputDelay: number; rollbackFrames: number };
+	/**
+	 * Which knobs the host's auto-tuner drives from the start. Default: the delay is automatic and
+	 * the prediction stays where `initialTuning` put it. Ignored on a guest.
+	 */
+	autoTuning?: { delay?: boolean; rollback?: boolean };
 	term?: () => number;
 	/** Optional developer tooling — see `observer.ts`. The session behaves identically without. */
 	observer?: MatchObserver;
@@ -260,6 +272,8 @@ export class MatchSession<Config extends MatchConfigShape = MatchConfigShape, In
 	private readonly localSlots: number[];
 	/** The newest frame this machine has sampled and sent. */
 	private sentTo = -1;
+	/** The newest of this machine's rows already sent on the reliable channel — see {@link sendReliable}. */
+	private reliableTo = -1;
 	/** The frame the simulation is on, as of the last `sendLocalInput` — the only thing this file
 	 *  knows about where the game actually is, and enough to size a hard jump for the log. */
 	private liveFrame = -1;
@@ -374,6 +388,7 @@ export class MatchSession<Config extends MatchConfigShape = MatchConfigShape, In
 			});
 			this.onTuningCb?.(tuning.delayFrames, tuning.rollbackFrames);
 		});
+		this.pulse.setAutoTuning({ delay: true, ...opts.autoTuning });
 		this.pulse.onActivity((id, at) => this.observer.peerActivity?.(id, at));
 		this.pulse.onPeerLost((id) => this.declareGone(id));
 		this.pulse.onHashMismatch((frame, mine, theirs) => {
@@ -415,6 +430,7 @@ export class MatchSession<Config extends MatchConfigShape = MatchConfigShape, In
 		this.sentTo = agreed;
 		this.sentFrom = agreed + 1;
 		this.wiredTo = agreed;
+		this.reliableTo = agreed;
 		this.watermarks = this.peerIds.map(() => agreed);
 		this.heads = this.peerIds.map(() => agreed);
 		this.ackMatrix = this.peerIds.map(() => this.peerIds.map(() => agreed));
@@ -725,6 +741,7 @@ export class MatchSession<Config extends MatchConfigShape = MatchConfigShape, In
 		this.sentTo = agreed;
 		this.sentFrom = agreed + 1;
 		this.wiredTo = agreed;
+		this.reliableTo = agreed;
 		this.sent.clear();
 		this.packet = null;
 		// Every machine re-founds on the same rows, so every machine holds, and has been heard to
@@ -1296,6 +1313,47 @@ export class MatchSession<Config extends MatchConfigShape = MatchConfigShape, In
 		if (this.packetStale) this.packet = this.encode(this.sentTo);
 		this.link.send('all', CH_INPUT, this.packet, false);
 		this.wiredTo = this.sentTo;
+		this.sendReliable();
+	}
+
+	/**
+	 * Every row not yet sent reliably, once, on the reliable channel — the backbone under the
+	 * datagrams. Nothing to do when datagrams are off: then every packet already goes reliably.
+	 *
+	 * Sent as many packets as the byte cap needs, oldest rows first, so a backlog after a raised
+	 * delay still arrives whole.
+	 */
+	private sendReliable(): void {
+		if (!this.link.unreliableOk || this.sentTo <= this.reliableTo) return;
+		const slots = this.localSlots;
+		const room =
+			this.link.maxUnreliableBytes -
+			inputRelayHeaderBytes(this.peerIds.length, HISTORY_DIGEST_FRAMES) -
+			inputPacketHeaderBytes(slots.length);
+		const perPacket = Math.max(1, Math.min(255, Math.floor(room / (slots.length * this.game.inputCodec.bytes))));
+		let from = Math.max(this.sentFrom, this.reliableTo + 1);
+		while (from <= this.sentTo) {
+			const head = Math.min(this.sentTo, from + perPacket - 1);
+			const frames: Input[][] = [];
+			for (let f = from; f <= head; f++) {
+				const row = this.sent.get(f);
+				if (!row) break;
+				frames.push(row);
+			}
+			if (frames.length === head - from + 1) {
+				const payload = encodeInputPacket({ headFrame: head, slots, frames, codec: this.game.inputCodec });
+				const out = encodeInputRelay({
+					originPeer: this.peerIndex,
+					timeline: this.timeline & 0xff,
+					watermarks: this.watermarks,
+					digest: this.historyDigest(),
+					payload,
+				});
+				this.link.send('all', CH_INPUT, out, true);
+			}
+			from = head + 1;
+		}
+		this.reliableTo = this.sentTo;
 	}
 
 	/**
@@ -1644,7 +1702,7 @@ export class MatchSession<Config extends MatchConfigShape = MatchConfigShape, In
 		const payload = encodeInputPacket({ headFrame: head, slots, frames, codec: this.game.inputCodec });
 		// Acknowledged rows are kept a while longer: a raised delay or budget widens the window back.
 		for (const f of this.sent.keys()) {
-			if (f >= Math.min(first, acked + 1) - SENT_SLACK_FRAMES) break;
+			if (f >= Math.min(first, acked + 1, this.reliableTo + 1) - SENT_SLACK_FRAMES) break;
 			this.sent.delete(f);
 		}
 		this.ackMatrix[this.peerIndex] = [...this.watermarks];

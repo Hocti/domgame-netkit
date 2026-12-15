@@ -16,6 +16,12 @@ only.
   matches on virtual time over `netlobby`'s impairment engine, with sync, truth and presentation
   checked on every frame. `test/lab.test.ts` is the scenario list; add the case that would have
   caught the bug. `netlobby` is a dev dependency for those tests only — `src/` may not import it.
+- **Input always goes reliably too** (root AGENTS.md 27). `MatchLink.unreliableOk` false means
+  every packet goes reliably; true adds redundant datagrams in front of the same rows sent once
+  reliably (`sendReliable`). A game's "UDP off" switch is `unreliableOk: false`. Its "rollback off"
+  is `autoTuning.rollback: false` with `rollbackFrames: 0`. The auto delay is on unless
+  `autoTuning.delay` is false. A scenario in the lab names its tuning and runs with the
+  auto-tuner off, unless it passes `autoTuning`.
 - Tests use neutral games (`test/fixtures.ts`). End-to-end tests with a real game belong to that
   game. The template consumes `dist/` types: run `pnpm --filter @hocti/netplay build` after
   changing the public API.
