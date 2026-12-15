@@ -6,6 +6,7 @@ this file only holds what is true for all of them.
 1. **No UI, no renderer, no game.** Nothing here may depend on `domgameui`, `controlwrap`, a DOM
    framework, pixi, or any package of the domgameonline workspace (`@mono/*` except
    `@mono/configs` as a dev dependency). A UI for rooms lives outside netkit (`roompanel`).
+   An external transport library is fine when published on its own (`steam_api`).
 2. **A package depends on a sibling only through its npm name** (`"framesync": "workspace:*"`),
    never by a relative path across package folders. Each must still build and publish alone.
 3. **Public `.d.ts` signatures use `number`**, never the ambient `int`/`uint`.
