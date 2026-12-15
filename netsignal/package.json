@@ -1,0 +1,68 @@
+{
+	"name": "netsignal",
+	"version": "0.1.0",
+	"description": "rendezvous for browser-hosted game rooms: a room list and a WebRTC offer/answer mailbox over plain HTTP, deployable on request-scoped serverless",
+	"type": "module",
+	"module": "./dist/netsignal.mjs",
+	"types": "./dist/types/src/index.d.ts",
+	"unpkg": "./dist/netsignal.iife.js",
+	"exports": {
+		".": {
+			"types": "./dist/types/src/index.d.ts",
+			"development": "./src/index.ts",
+			"import": {
+				"development": "./src/index.ts",
+				"default": "./dist/netsignal.mjs"
+			}
+		},
+		"./router": {
+			"types": "./dist/types/server/router.d.ts",
+			"default": "./dist/router.mjs"
+		},
+		"./server": {
+			"types": "./dist/types/server/create.d.ts",
+			"default": "./dist/server.mjs"
+		}
+	},
+	"scripts": {
+		"serve": "node server/main.ts",
+		"migrate:postgres": "node scripts/migrate-postgres.ts",
+		"build": "vite build && vite build -c vite.server.config.ts && tsc -p tsconfig.build.json",
+		"deploy:build": "pnpm build && node scripts/vercel-output.mjs",
+		"deploy": "pnpm deploy:build && node scripts/deploy.mjs",
+		"test": "vitest run --passWithNoTests",
+		"typecheck": "tsc --noEmit -p tsconfig.typecheck.json",
+		"clean": "rm -rf dist .turbo"
+	},
+	"keywords": [
+		"multiplayer",
+		"webrtc",
+		"signalling",
+		"rendezvous",
+		"room-list",
+		"serverless"
+	],
+	"author": "hocti",
+	"license": "MIT",
+	"repository": {
+		"type": "git",
+		"url": "https://github.com/Hocti/netsignal/"
+	},
+	"readme": "README.md",
+	"files": [
+		"./dist/",
+		"./server/",
+		"./api/",
+		"./src/",
+		"LICENSE",
+		"package.json",
+		"README.md"
+	],
+	"devDependencies": {
+		"@mono/configs": "workspace:*",
+		"@types/node": "latest",
+		"typescript": "latest",
+		"vite": "latest",
+		"vitest": "^4.1.10"
+	}
+}
