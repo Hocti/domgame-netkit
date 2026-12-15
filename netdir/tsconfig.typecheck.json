@@ -1,0 +1,11 @@
+{
+	"extends": "./tsconfig.base.json",
+	"compilerOptions": {
+		"allowImportingTsExtensions": true,
+		"rewriteRelativeImportExtensions": true,
+		"noEmit": true,
+		"declaration": false,
+		"rootDir": "."
+	},
+	"include": ["src", "server", "api", "test", "vite.config.ts", "global.d.ts"]
+}

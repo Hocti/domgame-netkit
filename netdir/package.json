@@ -1,0 +1,74 @@
+{
+	"name": "netdir",
+	"version": "0.1.0",
+	"description": "a room directory for self-hosted multiplayer games — hosts announce an address, players list and connect straight to it",
+	"type": "module",
+	"module": "./dist/netdir.mjs",
+	"types": "./dist/types/src/index.d.ts",
+	"unpkg": "./dist/netdir.iife.js",
+	"//exports": "`./server` is the directory as a library, for an app that wants to run one in-process. Node only — it pulls in node:http. `./router` is the runtime-free half of it (one pure function from a request to a reply), which is what the Vercel entry and the bun path both wrap; it is deliberately importable without node:http so a serverless function can carry it alone.",
+	"exports": {
+		".": {
+			"types": "./dist/types/src/index.d.ts",
+			"development": "./src/index.ts",
+			"import": {
+				"development": "./src/index.ts",
+				"default": "./dist/netdir.mjs"
+			}
+		},
+		"./router": {
+			"types": "./dist/types/server/router.d.ts",
+			"require": "./dist/router.cjs",
+			"import": "./dist/router.mjs",
+			"default": "./dist/router.mjs"
+		},
+		"./server": {
+			"types": "./dist/types/server/create.d.ts",
+			"require": "./dist/server.cjs",
+			"import": "./dist/server.mjs",
+			"default": "./dist/server.mjs"
+		}
+	},
+	"scripts": {
+		"serve": "node server/main.ts",
+		"serve:bun": "bun server/main.ts",
+		"build": "vite build && vite build -c vite.server.config.ts && tsc -p tsconfig.build.json",
+		"test": "vitest run --passWithNoTests",
+		"typecheck": "tsc --noEmit -p tsconfig.typecheck.json",
+		"clean": "rm -rf dist .turbo"
+	},
+	"keywords": [
+		"multiplayer",
+		"lobby",
+		"directory",
+		"matchmaking",
+		"room-list",
+		"self-hosted"
+	],
+	"author": "hocti",
+	"license": "MIT",
+	"repository": {
+		"type": "git",
+		"url": "https://github.com/Hocti/netdir/"
+	},
+	"readme": "README.md",
+	"files": [
+		"./dist/",
+		"./server/",
+		"./api/",
+		"./src/",
+		"LICENSE",
+		"package.json",
+		"README.md",
+		"vercel.json"
+	],
+	"//devDependencies": "Zero *runtime* dependencies, same rule as netlobby: someone must be able to drop this folder on a bare box and run `node server/main.ts`. @types/node only types the server half so `pnpm build` can emit declarations. Every shared tool is `latest` — see the root AGENTS.md rule: one version of a thing across the workspace, and a pin here would narrow the peer set for every sibling that shares the spec.",
+	"devDependencies": {
+		"@mono/configs": "workspace:*",
+		"@types/node": "latest",
+		"happy-dom": "^20.11.1",
+		"typescript": "latest",
+		"vite": "latest",
+		"vitest": "^4.1.10"
+	}
+}

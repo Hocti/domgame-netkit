@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<title>netdir room directory</title>
+		<style>
+			:root {
+				color-scheme: dark;
+				--bg: #14171a;
+				--panel: #1b1f23;
+				--line: #2a2f35;
+				--fg: #e4e7ea;
+				--muted: #98a3ae;
+				--accent: #6aa9ff;
+				--ok: #4ec98a;
+				--warn: #e2a03f;
+				--bad: #ef7a6d;
+			}
+			* {
+				box-sizing: border-box;
+			}
+			body {
+				margin: 0;
+				padding: 20px;
+				background: var(--bg);
+				color: var(--fg);
+				font:
+					13px/1.55 ui-monospace,
+					SFMono-Regular,
+					Menlo,
+					Consolas,
+					monospace;
+			}
+			h1 {
+				font-size: 15px;
+				margin: 0 0 2px;
+			}
+			h2 {
+				font-size: 12px;
+				text-transform: uppercase;
+				letter-spacing: 0.08em;
+				color: var(--muted);
+				margin: 0 0 10px;
+			}
+			.sub {
+				color: var(--muted);
+				margin-bottom: 18px;
+			}
+			.panel {
+				background: var(--panel);
+				border: 1px solid var(--line);
+				border-radius: 10px;
+				padding: 14px 16px;
+				margin-bottom: 14px;
+			}
+			table {
+				width: 100%;
+				border-collapse: collapse;
+			}
+			th,
+			td {
+				text-align: left;
+				padding: 5px 10px 5px 0;
+				border-bottom: 1px solid var(--line);
+				white-space: nowrap;
+			}
+			th {
+				color: var(--muted);
+				font-weight: 400;
+				font-size: 11px;
+				text-transform: uppercase;
+				letter-spacing: 0.06em;
+			}
+			td.name {
+				white-space: normal;
+				max-width: 22ch;
+			}
+			td.url {
+				color: var(--accent);
+			}
+			tr:last-child td {
+				border-bottom: 0;
+			}
+			.tag {
+				display: inline-block;
+				padding: 0 6px;
+				border-radius: 4px;
+				border: 1px solid var(--line);
+				font-size: 11px;
+			}
+			.lobby {
+				color: var(--ok);
+			}
+			.playing {
+				color: var(--warn);
+			}
+			.locked {
+				color: var(--warn);
+			}
+			.stale {
+				color: var(--bad);
+			}
+			.empty {
+				color: var(--muted);
+				padding: 6px 0;
+			}
+			.err {
+				color: var(--bad);
+			}
+			.data {
+				color: var(--muted);
+				font-size: 11px;
+			}
+		</style>
+	</head>
+	<body>
+		<h1>netdir — room directory</h1>
+		<div class="sub" id="sub">connecting…</div>
+		<div id="games"></div>
+
+		<script type="module">
+			// The control page is a *reader*. There is no button on it that changes anything, and
+			// that is deliberate: the only mutations a directory has are "announce" and "drop", both
+			// of which need the host's secret, and a page that could perform them without one would
+			// be an unauthenticated delete endpoint wearing a table.
+			const sub = document.getElementById('sub');
+			const games = document.getElementById('games');
+
+			const ago = (ms) =>
+				ms < 1000 ? 'now' : ms < 60_000 ? `${Math.round(ms / 1000)}s` : `${Math.round(ms / 60_000)}m`;
+
+			function row(r, now, ttlMs) {
+				// How close this room is to falling off the list. A host that stopped refreshing is
+				// the single most useful thing this page shows, because from a player's side it is
+				// indistinguishable from a room that is simply there.
+				const quiet = now - r.seen;
+				const stale = quiet > ttlMs / 2;
+				const data = Object.entries(r.data ?? {})
+					.map(([k, v]) => `${k}=${v}`)
+					.join(' ');
+				return `<tr>
+					<td class="name">${esc(r.name)}</td>
+					<td>${esc(r.hostName)}</td>
+					<td class="url">${esc(r.url)}</td>
+					<td>${r.players}/${r.maxPlayers}</td>
+					<td class="${r.state}">${r.state}</td>
+					<td>${r.locked ? '<span class="tag locked">password</span>' : ''}</td>
+					<td class="${stale ? 'stale' : ''}">${ago(quiet)} ago</td>
+					<td>${ago(now - r.since)}</td>
+					<td class="data">${esc(data)}</td>
+				</tr>`;
+			}
+
+			function esc(s) {
+				return String(s ?? '').replace(
+					/[&<>"]/g,
+					(c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]
+				);
+			}
+
+			async function tick() {
+				let state;
+				try {
+					const res = await fetch('/api/state?v=1');
+					if (!res.ok) throw new Error((await res.json())?.error?.message ?? res.statusText);
+					state = await res.json();
+				} catch (err) {
+					sub.className = 'sub err';
+					sub.textContent = `cannot read /api/state — ${err.message}`;
+					return;
+				}
+				const total = state.games.reduce((n, g) => n + g.rooms.length, 0);
+				sub.className = 'sub';
+				sub.textContent =
+					`${total} room${total === 1 ? '' : 's'} across ${state.games.length} game${state.games.length === 1 ? '' : 's'} · ` +
+					`listings expire after ${Math.round(state.policy.ttlMs / 1000)}s, hosts refresh every ${Math.round(state.policy.heartbeatMs / 1000)}s`;
+
+				games.innerHTML = state.games.length
+					? state.games
+							.map(
+								(g) => `<div class="panel">
+									<h2>${esc(g.game)} — ${g.rooms.length} room${g.rooms.length === 1 ? '' : 's'}</h2>
+									<table>
+										<tr><th>room</th><th>host</th><th>address</th><th>players</th><th>state</th><th>lock</th><th>last seen</th><th>up</th><th>data</th></tr>
+										${g.rooms.map((r) => row(r, state.now, state.policy.ttlMs)).join('')}
+									</table>
+								</div>`
+							)
+							.join('')
+					: `<div class="panel"><div class="empty">No rooms announced yet. A host announces to <code>/api/announce</code>; players read <code>/api/rooms?game=&lt;id&gt;</code>.</div></div>`;
+			}
+
+			void tick();
+			setInterval(tick, 2000);
+		</script>
+	</body>
+</html>
