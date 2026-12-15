@@ -267,7 +267,7 @@ describe('the input exchange', () => {
 		expect(guest.inputsFor(0)).toEqual([ip(2), ip(-3)]);
 	});
 
-	it("ownedSeats and partialRowFor — libs/rollback's own seam, see net/rollbackDriver.ts", () => {
+	it("ownedSeats and partialRowFor — rollback's own seam, see net/rollbackDriver.ts", () => {
 		const { host, guest } = running();
 		expect(host.ownedSeats).toEqual([0]);
 		expect(guest.ownedSeats).toEqual([1]);
@@ -1191,7 +1191,7 @@ describe('the auto-tuning formula', () => {
 		expect(delayFrame + rollbackFrames).toBe(MAX_TUNING_FRAMES);
 	});
 
-	it('accepts a different ceiling once `libs/rollback` has one of its own, rather than hardcoding 8 twice', () => {
+	it('accepts a different ceiling once `rollback` has one of its own, rather than hardcoding 8 twice', () => {
 		const { delayFrame, rollbackFrames } = autoTuning(5000, 5000, 30);
 		expect(delayFrame).toBe(20); // floor(30 * 2/3)
 		expect(rollbackFrames).toBe(10);

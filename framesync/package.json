@@ -27,6 +27,11 @@
 	],
 	"author": "hocti",
 	"license": "MIT",
+	"repository": {
+		"type": "git",
+		"url": "https://github.com/Hocti/netkit.git",
+		"directory": "framesync"
+	},
 	"files": [
 		"dist",
 		"LICENSE",

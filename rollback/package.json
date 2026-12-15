@@ -22,6 +22,11 @@
 	"keywords": ["netcode", "rollback", "prediction", "simulation"],
 	"author": "hocti",
 	"license": "MIT",
+	"repository": {
+		"type": "git",
+		"url": "https://github.com/Hocti/netkit.git",
+		"directory": "rollback"
+	},
 	"files": ["dist", "LICENSE", "README.md", "package.json"],
 	"devDependencies": {
 		"typescript": "latest",

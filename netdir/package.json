@@ -49,7 +49,8 @@
 	"license": "MIT",
 	"repository": {
 		"type": "git",
-		"url": "https://github.com/Hocti/netdir/"
+		"url": "https://github.com/Hocti/netkit.git",
+		"directory": "netdir"
 	},
 	"readme": "README.md",
 	"files": [
@@ -62,7 +63,7 @@
 		"README.md",
 		"vercel.json"
 	],
-	"//devDependencies": "Zero *runtime* dependencies, same rule as netlobby: someone must be able to drop this folder on a bare box and run `node server/main.ts`. @types/node only types the server half so `pnpm build` can emit declarations. Every shared tool is `latest` — see the root AGENTS.md rule: one version of a thing across the workspace, and a pin here would narrow the peer set for every sibling that shares the spec.",
+	"//devDependencies": "Zero *runtime* dependencies, same rule as netlobby: someone must be able to drop this folder on a bare box and run `node server/main.ts`. @types/node only types the server half so `pnpm build` can emit declarations. Every shared tool is `latest` — see the domgameonline AGENTS.md rule: one version of a thing across the workspace, and a pin here would narrow the peer set for every sibling that shares the spec.",
 	"devDependencies": {
 		"@mono/configs": "workspace:*",
 		"@types/node": "latest",

@@ -21,6 +21,11 @@
 	"keywords": ["game", "presentation", "pool", "reconciliation"],
 	"author": "hocti",
 	"license": "MIT",
+	"repository": {
+		"type": "git",
+		"url": "https://github.com/Hocti/netkit.git",
+		"directory": "state-presenter"
+	},
 	"files": ["dist", "LICENSE", "README.md", "package.json"],
 	"devDependencies": {
 		"typescript": "latest",

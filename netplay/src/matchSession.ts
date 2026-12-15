@@ -451,7 +451,7 @@ export class MatchSession<Config extends MatchConfigShape = MatchConfigShape, In
 		return this.barrier.config ?? null;
 	}
 
-	/** Which seat indices this machine owns — `libs/rollback`'s driver needs this to know which
+	/** Which seat indices this machine owns — `rollback`'s driver needs this to know which
 	 *  seats it submits input *for*, as opposed to receiving over the wire. */
 	get ownedSeats(): readonly number[] {
 		return this.localSlots;
@@ -1466,7 +1466,7 @@ export class MatchSession<Config extends MatchConfigShape = MatchConfigShape, In
 	}
 
 	/**
-	 * `libs/rollback`'s own seam onto this file's protocol — everything else (redundancy, the
+	 * `rollback`'s own seam onto this file's protocol — everything else (redundancy, the
 	 * packet format, resend) stays exactly as it is. Row shape matches `inputsFor`'s per-slot
 	 * indexing, but `undefined` is left alone rather than filled in: a rollback session needs to
 	 * tell "no real input for this seat/frame yet" apart from "here it is", which `have`/

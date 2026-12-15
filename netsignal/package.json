@@ -46,7 +46,8 @@
 	"license": "MIT",
 	"repository": {
 		"type": "git",
-		"url": "https://github.com/Hocti/netsignal/"
+		"url": "https://github.com/Hocti/netkit.git",
+		"directory": "netsignal"
 	},
 	"readme": "README.md",
 	"files": [

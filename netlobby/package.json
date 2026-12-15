@@ -43,7 +43,8 @@
 	"license": "MIT",
 	"repository": {
 		"type": "git",
-		"url": "https://github.com/Hocti/netlobby/"
+		"url": "https://github.com/Hocti/netkit.git",
+		"directory": "netlobby"
 	},
 	"readme": "README.md",
 	"files": [
