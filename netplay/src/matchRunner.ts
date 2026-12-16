@@ -18,10 +18,10 @@
 // inputs a frame is stepped with come from the session, and a frame whose inputs have not all
 // arrived is not stepped at all. Nothing the game presents ever learns which of the two it is in.
 import type { Simulatable } from '@domgame-netkit/rollback';
-import type { MatchConfigShape } from './matchGame';
-import type { MatchSession } from './matchSession';
-import type { MatchObserver } from './observer';
-import { RollbackDriver, type TickedState } from './rollbackDriver';
+import type { MatchConfigShape } from './matchGame.js';
+import type { MatchSession } from './matchSession.js';
+import type { MatchObserver } from './observer.js';
+import { RollbackDriver, type TickedState } from './rollbackDriver.js';
 
 /**
  * requestAnimationFrame-style timestamps jitter by a millisecond or two even on a steady display.

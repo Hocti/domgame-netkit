@@ -1,4 +1,6 @@
-# @hocti/netplay
+# netplay
+
+[![npm version](https://img.shields.io/npm/v/@domgame-netkit/netplay.svg?logo=npm)](https://www.npmjs.com/package/@domgame-netkit/netplay)
 
 The match layer for deterministic multiplayer games: everything between "the lobby decided" and
 "every machine is running the same frame". A game imports it rather than copying it.

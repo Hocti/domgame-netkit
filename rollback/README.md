@@ -1,5 +1,7 @@
 # rollback
 
+[![npm version](https://img.shields.io/npm/v/@domgame-netkit/rollback.svg?logo=npm)](https://www.npmjs.com/package/@domgame-netkit/rollback)
+
 Standalone and dependency-free. It owns prediction, retained input/state history, rewind, and
 deterministic resimulation; it does not own a transport, packet codec, room, renderer, or clock.
 

@@ -1,5 +1,7 @@
 # netlobby
 
+[![npm version](https://img.shields.io/npm/v/@domgame-netkit/netlobby.svg?logo=npm)](https://www.npmjs.com/package/@domgame-netkit/netlobby)
+
 Transport-agnostic **lobby + peer-to-peer messaging** for netplay, plus an in-process **loopback
 adapter** that makes network conditions a unit test.
 

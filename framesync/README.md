@@ -1,5 +1,7 @@
 # framesync
 
+[![npm version](https://img.shields.io/npm/v/@domgame-netkit/framesync.svg?logo=npm)](https://www.npmjs.com/package/@domgame-netkit/framesync)
+
 Small, transport-agnostic building blocks for deterministic multiplayer frame synchronization.
 It does not open sockets, run a simulation, choose a host, or know a game's input type.
 

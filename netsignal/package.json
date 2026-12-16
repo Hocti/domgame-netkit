@@ -64,5 +64,22 @@
 		"typescript": "latest",
 		"vite": "latest",
 		"vitest": "^4.1.10"
+	},
+	"publishConfig": {
+		"access": "public",
+		"exports": {
+			".": {
+				"types": "./dist/types/src/index.d.ts",
+				"import": "./dist/netsignal.mjs"
+			},
+			"./router": {
+				"types": "./dist/types/server/router.d.ts",
+				"default": "./dist/router.mjs"
+			},
+			"./server": {
+				"types": "./dist/types/server/create.d.ts",
+				"default": "./dist/server.mjs"
+			}
+		}
 	}
 }

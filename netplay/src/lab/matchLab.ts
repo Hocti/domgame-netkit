@@ -20,12 +20,12 @@
 // `netlobby`'s `VirtualClock({ auto: false })` and `Impairer` fit them as they are.
 import type { SessionClock } from '@domgame-netkit/framesync';
 import type { Simulatable } from '@domgame-netkit/rollback';
-import type { MatchLink } from '../link';
-import type { MatchConfigShape, MatchGame } from '../matchGame';
-import { MatchRunner } from '../matchRunner';
-import { MatchSession, seatOwners } from '../matchSession';
-import type { MatchObserver } from '../observer';
-import type { TickedState } from '../rollbackDriver';
+import type { MatchLink } from '../link.js';
+import type { MatchConfigShape, MatchGame } from '../matchGame.js';
+import { MatchRunner } from '../matchRunner.js';
+import { MatchSession, seatOwners } from '../matchSession.js';
+import type { MatchObserver } from '../observer.js';
+import type { TickedState } from '../rollbackDriver.js';
 
 /** Virtual time. `advance` runs everything that comes due on the way. */
 export interface LabClock {

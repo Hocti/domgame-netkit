@@ -1,5 +1,7 @@
 # netdir
 
+[![npm version](https://img.shields.io/npm/v/@domgame-netkit/netdir.svg?logo=npm)](https://www.npmjs.com/package/@domgame-netkit/netdir)
+
 A **room directory** for self-hosted multiplayer games. Hosts announce an address; players read
 the list and connect straight to the host. The directory never carries a packet of the game.
 

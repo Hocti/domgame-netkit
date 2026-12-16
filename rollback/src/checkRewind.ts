@@ -1,4 +1,4 @@
-import type { Simulatable } from './types';
+import type { Simulatable } from './types.js';
 
 export type RewindCheckOpts<S, I> = {
 	sim: Simulatable<S, I>;

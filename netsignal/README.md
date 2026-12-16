@@ -1,5 +1,7 @@
 # netsignal
 
+[![npm version](https://img.shields.io/npm/v/@domgame-netkit/netsignal.svg?logo=npm)](https://www.npmjs.com/package/@domgame-netkit/netsignal)
+
 A rendezvous for browser-hosted game rooms: **a room list and a mailbox for one WebRTC offer and
 its answer**, over plain HTTP. It holds no connection open and carries no game traffic, so it runs
 on a request-scoped serverless platform (Vercel) as well as on any box with node.

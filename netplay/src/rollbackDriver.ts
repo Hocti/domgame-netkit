@@ -24,8 +24,8 @@
 // names its own frame as `tick` — 0 at kick-off, +1 per simulated frame, frozen while paused — and
 // the idle input comes from the session's `MatchGame`.
 import { RollbackSession, type RollbackStats, type Simulatable } from '@domgame-netkit/rollback';
-import type { MatchConfigShape } from './matchGame';
-import type { MatchSession } from './matchSession';
+import type { MatchConfigShape } from './matchGame.js';
+import type { MatchSession } from './matchSession.js';
 
 /** The frame-numbered state every rollback-driven game keeps: `tick` is 0 at kick-off, +1 per
  *  simulated frame, and frozen while paused. */

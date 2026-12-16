@@ -1,5 +1,7 @@
 # modelstategame
 
+[![npm version](https://img.shields.io/npm/v/@domgame-netkit/modelstategame.svg?logo=npm)](https://www.npmjs.com/package/@domgame-netkit/modelstategame)
+
 Small deterministic game-state primitives with optional immutable model loading and a bounded
 frame history. The browser-safe root export has no filesystem dependency; Node.js model loading
 is available from `@domgame-netkit/modelstategame/loader-node`.

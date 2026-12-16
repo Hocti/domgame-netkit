@@ -1,4 +1,4 @@
-// @hocti/netplay/lab — a whole networked match in one process, on virtual time. See `matchLab.ts`.
+// @domgame-netkit/netplay/lab — a whole networked match in one process, on virtual time. See `matchLab.ts`.
 export {
 	MatchLab,
 	LabMachine,
@@ -9,4 +9,4 @@ export {
 	type LabReport,
 	type LabWire,
 	type MatchLabOptions,
-} from './matchLab';
+} from './matchLab.js';

@@ -31,5 +31,15 @@
 	"devDependencies": {
 		"typescript": "latest",
 		"vitest": "^4.1.10"
+	},
+	"publishConfig": {
+		"access": "public",
+		"exports": {
+			".": {
+				"types": "./dist/index.d.ts",
+				"import": "./dist/index.js"
+			},
+			"./package.json": "./package.json"
+		}
 	}
 }

@@ -45,12 +45,25 @@
 		"package.json"
 	],
 	"dependencies": {
-		"@domgame-netkit/framesync": "workspace:*",
-		"@domgame-netkit/rollback": "workspace:*"
+		"@domgame-netkit/framesync": "workspace:^",
+		"@domgame-netkit/rollback": "workspace:^"
 	},
 	"devDependencies": {
 		"@domgame-netkit/netlobby": "workspace:*",
 		"typescript": "latest",
 		"vitest": "^4.1.10"
+	},
+	"publishConfig": {
+		"access": "public",
+		"exports": {
+			".": {
+				"types": "./dist/index.d.ts",
+				"import": "./dist/index.js"
+			},
+			"./lab": {
+				"types": "./dist/lab/index.d.ts",
+				"import": "./dist/lab/index.js"
+			}
+		}
 	}
 }

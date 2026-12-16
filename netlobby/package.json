@@ -64,5 +64,20 @@
 		"typescript": "latest",
 		"vite": "latest",
 		"vitest": "^4.1.10"
+	},
+	"publishConfig": {
+		"access": "public",
+		"exports": {
+			".": {
+				"types": "./dist/types/src/index.d.ts",
+				"import": "./dist/netlobby.mjs"
+			},
+			"./server": {
+				"types": "./dist/types/server/create.d.ts",
+				"require": "./dist/server.cjs",
+				"import": "./dist/server.mjs",
+				"default": "./dist/server.mjs"
+			}
+		}
 	}
 }

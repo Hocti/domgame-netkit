@@ -12,7 +12,7 @@
 // check (`nextFrame - confirmedFrontier() > 0`) only ever lets a frame through once every seat's
 // *real* input for it has already arrived, so nothing is ever guessed and this degenerates to
 // exactly the delay-based lockstep `MatchSession` already runs — for free, by construction.
-import type { PredictFn, Simulatable } from './types';
+import type { PredictFn, Simulatable } from './types.js';
 
 export type RollbackSessionOpts<S, I> = {
 	sim: Simulatable<S, I>;

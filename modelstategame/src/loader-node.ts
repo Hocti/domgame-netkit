@@ -8,8 +8,8 @@
 
 import { readdir, readFile } from 'node:fs/promises';
 import { join as joinPath, relative, sep } from 'node:path';
-import type { FileSource, ModelBase } from './ModelLibrary';
-import { ModelLibrary } from './ModelLibrary';
+import type { FileSource, ModelBase } from './ModelLibrary.js';
+import { ModelLibrary } from './ModelLibrary.js';
 
 /**
  * A {@link FileSource} rooted at `root`. Paths handed to `ModelLibrary` are posix-style and

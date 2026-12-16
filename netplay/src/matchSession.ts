@@ -60,9 +60,9 @@ import {
 	type CheckpointReason,
 	type ConfirmedCheckpoint,
 } from '@domgame-netkit/framesync';
-import { MatchChannel, type MatchLink } from './link';
-import { describeMatchInput, type MatchConfigShape, type MatchGame } from './matchGame';
-import type { MatchObserver, MatchPacketInfo } from './observer';
+import { MatchChannel, type MatchLink } from './link.js';
+import { describeMatchInput, type MatchConfigShape, type MatchGame } from './matchGame.js';
+import type { MatchObserver, MatchPacketInfo } from './observer.js';
 import {
 	HANDSHAKE_TIMEOUT_MS,
 	HISTORY_DIGEST_FRAMES,
@@ -84,7 +84,7 @@ import {
 	STALL_SILENT_MS,
 	STALL_STUCK_MS,
 	UI_MAX_TUNING_FRAMES,
-} from './tuning';
+} from './tuning.js';
 
 const CH_INPUT = MatchChannel.input;
 const CH_CONTROL = MatchChannel.control;

@@ -51,5 +51,19 @@
 		"@types/node": "latest",
 		"typescript": "latest",
 		"vitest": "^4.1.10"
+	},
+	"publishConfig": {
+		"access": "public",
+		"exports": {
+			".": {
+				"types": "./dist/index.d.ts",
+				"import": "./dist/index.js"
+			},
+			"./loader-node": {
+				"types": "./dist/loader-node.d.ts",
+				"import": "./dist/loader-node.js"
+			},
+			"./package.json": "./package.json"
+		}
 	}
 }

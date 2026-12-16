@@ -1,4 +1,4 @@
-import { basename, dirname, join } from './path';
+import { basename, dirname, join } from './path.js';
 
 // Nested merge rules control how a child's properties merge into the parent's.
 export type ModelInner = {
