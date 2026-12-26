@@ -8,6 +8,8 @@ import {
 	type HostRes,
 	type JoinRes,
 	type RoomsRes,
+	type TurnReq,
+	type TurnRes,
 } from './protocol.ts';
 import {
 	DEFAULT_POLICY,
@@ -31,9 +33,14 @@ const MAX_BACKOFF_MS = 15_000;
 const WATCH_POLL_MS = 800;
 /** Refreshes that fail in a row before the server counts as out of reach. One is an ordinary blip. */
 const UNREACHABLE_AFTER = 2;
+const TURN_TIMEOUT_MS = 3000;
+
+type CachedTurn = { iceServers: RTCIceServer[]; refreshAt: number };
 
 export type SignalClientOpts = {
 	fetch?: typeof fetch;
+	/** Persistent opaque key for this host's fixed rooms. Generate it from secure random data. */
+	fixedRoomKey?: string;
 	/** One request's deadline. Default {@link REQUEST_TIMEOUT_MS}. */
 	timeoutMs?: number;
 };
@@ -78,12 +85,15 @@ export function signalBaseUrl(input: string): string | null {
 export class SignalClient {
 	readonly base: string;
 	readonly game: string;
+	private readonly fixedRoomKey?: string;
 	private readonly fetchFn: typeof fetch;
 	private readonly timeoutMs: number;
+	private guestTurn?: { id: RoomId; password?: string; value: CachedTurn };
 
 	constructor(base: string, game: string, opts: SignalClientOpts = {}) {
 		this.base = base.replace(/\/+$/, '');
 		this.game = game;
+		this.fixedRoomKey = opts.fixedRoomKey;
 		this.fetchFn = opts.fetch ?? ((...args) => fetch(...args));
 		this.timeoutMs = opts.timeoutMs ?? REQUEST_TIMEOUT_MS;
 	}
@@ -102,9 +112,52 @@ export class SignalClient {
 		return res.rooms;
 	}
 
+	/** Optional TURN servers for joining a room. */
+	async turnForJoin(id: RoomId, password?: string, signal?: AbortSignal): Promise<RTCIceServer[]> {
+		const cached = this.guestTurn;
+		if (cached?.id === id && cached.password === password && cached.value.refreshAt > Date.now())
+			return cached.value.iceServers;
+		const value = await this.turn({ game: this.game, id, password }, signal);
+		if (!value) return [];
+		this.guestTurn = { id, password, value };
+		return value.iceServers;
+	}
+
+	/** @internal A failed or disabled broker leaves the caller's existing ICE servers in use. */
+	async turn(req: TurnReq, signal?: AbortSignal): Promise<CachedTurn | undefined> {
+		const timeout = AbortSignal.timeout(TURN_TIMEOUT_MS);
+		const started = Date.now();
+		try {
+			const { iceServers, ttl } = await this.request<TurnRes>(
+				'POST',
+				ROUTES.turn,
+				req,
+				signal ? AbortSignal.any([signal, timeout]) : timeout
+			);
+			if (Array.isArray(iceServers) && iceServers.length && Number.isFinite(ttl) && ttl > 0)
+				return { iceServers, refreshAt: started + ttl * 1000 - Math.min(60_000, ttl * 100) };
+		} catch (err) {
+			signal?.throwIfAborted();
+			if (err instanceof SignalError && ['wrong_password', 'too_many_tries', 'refused'].includes(err.code))
+				throw err;
+		}
+	}
+
 	/** Open a room and keep it listed until the returned {@link Hosting} is closed. */
-	async host(room: RoomInfo, handlers: HostHandlers): Promise<Hosting> {
-		const first = await this.request<HostRes>('POST', ROUTES.host, { game: this.game, room } satisfies HostReq);
+	async host(room: RoomInfo, handlers: HostHandlers, opts: { fixedId?: boolean } = {}): Promise<Hosting> {
+		const fixedRoomKey = opts.fixedId ? this.fixedRoomKey : undefined;
+		if (opts.fixedId && !fixedRoomKey) throw new SignalError('unsupported', 'A fixed room ID requires a host key.');
+		const first = await this.request<HostRes>('POST', ROUTES.host, {
+			game: this.game,
+			room,
+			fixedRoomKey,
+		} satisfies HostReq);
+		if (fixedRoomKey && !first.secret.includes('.')) {
+			await this.request('POST', ROUTES.drop, { game: this.game, secret: first.secret }, undefined, true).catch(
+				() => {}
+			);
+			throw new SignalError('unsupported', 'This server does not support fixed room IDs.');
+		}
 		return new Hosting(this, first, room, handlers);
 	}
 
@@ -211,6 +264,8 @@ export class Hosting {
 	private closed = false;
 	private failures = 0;
 	private watchUntil = 0;
+	private relay?: CachedTurn;
+	private relayRequest?: Promise<RTCIceServer[]>;
 	private readonly onOnline = (): void => {
 		if (this.failures) this.schedule(0);
 	};
@@ -231,6 +286,21 @@ export class Hosting {
 		if (typeof addEventListener !== 'function') return;
 		addEventListener('online', this.onOnline);
 		addEventListener('pagehide', this.onPageHide);
+	}
+
+	/** Optional TURN servers for accepting connections as the host. */
+	async turnForHost(): Promise<RTCIceServer[]> {
+		if (this.closed) return [];
+		if (this.relay && this.relay.refreshAt > Date.now()) return this.relay.iceServers;
+		return (this.relayRequest ??= this.client
+			.turn({ game: this.client.game, id: this.id, secret: this.secret })
+			.then((value) => {
+				this.relay = value;
+				return value?.iceServers ?? [];
+			})
+			.finally(() => {
+				this.relayRequest = undefined;
+			}));
 	}
 
 	/** Replace what the list says about this room. Sent at once. */

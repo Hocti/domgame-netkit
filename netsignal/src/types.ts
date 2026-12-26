@@ -28,6 +28,8 @@ export type SignalRoom = Omit<RoomInfo, 'password' | 'private'> & {
 
 export type StoredRoom = SignalRoom & {
 	expires: number;
+	/** Credential for the current opening of a reusable room. */
+	lease?: string;
 	private?: boolean;
 	/** A hash of the room's password. */
 	lock?: string;

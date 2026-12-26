@@ -24,9 +24,10 @@ test/store.test.ts  ONE conformance suite, run against every store
 
 1. **Node runs the CLI strip-only.** No parameter properties, no enums, relative imports with an
    explicit `.ts`. Everything reachable from `server/main.ts` stays in that subset.
-2. **A room's id is a hash of its secret** (`roomIdOf`). That is what lets a host's poll cost one
-   store command: ownership needs no read. Do not add a code path that trusts an id a caller sent
-   alongside a secret.
+2. **Random room IDs are hashes of their secrets.** Fixed IDs are derived from a game, the room’s
+   visibility and a persistent host key. Each opening mints a new lease, verified against the store,
+   with its own offer mailbox. Refresh and drop must compare the lease atomically so that a
+   delayed request cannot mutate a replacement room.
 3. **A store's clock must be the rendezvous' clock.** `expires` is stamped by `Rendezvous` and
    judged by the store.
 4. **Expiry is filtered on read**, never only swept: on serverless nothing sweeps.

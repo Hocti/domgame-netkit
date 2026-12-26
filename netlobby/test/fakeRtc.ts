@@ -30,8 +30,8 @@ export class FakeRtcWorld {
 	 * reach each other" — the mesh itself never sees them.
 	 */
 	factoryFor(owner: string): RtcFactory {
-		return () => {
-			const pc = new FakePc(this, owner, `fake${this.next++}`);
+		return (config) => {
+			const pc = new FakePc(this, owner, `fake${this.next++}`, config);
 			this.pcs.set(pc.key, pc);
 			return pc as unknown as RTCPeerConnection;
 		};
@@ -132,11 +132,17 @@ class FakePc {
 	channel: FakeChannel | null = null;
 
 	private readonly world: FakeRtcWorld;
+	private readonly config: RTCConfiguration;
 
-	constructor(world: FakeRtcWorld, owner: string, key: string) {
+	constructor(world: FakeRtcWorld, owner: string, key: string, config: RTCConfiguration = {}) {
 		this.world = world;
 		this.owner = owner;
 		this.key = key;
+		this.config = config;
+	}
+
+	getConfiguration(): RTCConfiguration {
+		return this.config;
 	}
 
 	createDataChannel(label: string, init: RTCDataChannelInit = {}): FakeChannel {

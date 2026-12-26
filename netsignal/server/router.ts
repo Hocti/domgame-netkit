@@ -6,9 +6,11 @@ import {
 	parseJoin,
 	parseOfferId,
 	parseRoomId,
+	parseTurn,
 	PROTOCOL_VERSION,
 	ROUTES,
 	type HealthRes,
+	type TurnRes,
 } from '../src/protocol.ts';
 import { Rendezvous, type RendezvousOpts } from '../src/rendezvous.ts';
 import { SignalError } from '../src/types.ts';
@@ -74,6 +76,14 @@ export function makeRouter(opts: RouterOpts = {}): SignalRouter {
 				case ROUTES.join:
 					if (req.method !== 'POST') return notAllowed();
 					return ok(await rendezvous.join(parseJoin(json(req.body)), req.remote));
+				case ROUTES.turn: {
+					if (!opts.turn) return fail(new SignalError('unavailable', 'TURN is disabled', 404));
+					if (req.method !== 'POST') return notAllowed();
+					if (!req.origin || !opts.turn.origins.has(req.origin) || req.remote === '?')
+						return fail(new SignalError('forbidden', 'TURN is not available for this request', 403));
+					await rendezvous.authorizeTurn(parseTurn(json(req.body)), req.remote);
+					return ok(await opts.turn.issue());
+				}
 				case ROUTES.answer:
 					if (req.method === 'POST') return ok(await rendezvous.answer(parseAnswer(json(req.body))));
 					if (req.method === 'GET')
@@ -106,6 +116,8 @@ export type SignalRequest = {
 	body: string;
 	/** The client's address, for the rate limit and for counting wrong passwords. */
 	remote: string;
+	/** Browser origin supplied by the HTTP adapter. */
+	origin?: string;
 };
 
 export type Reply = { status: number; type: string; body: string };
@@ -119,6 +131,7 @@ export type RouterOpts = RendezvousOpts & {
 	requestsPerMinute?: number;
 	/** Answer 503 instead of serving from a process-local store. Set on a serverless deployment. */
 	requireSharedStore?: boolean;
+	turn?: { origins: ReadonlySet<string>; issue(): Promise<TurnRes> };
 };
 
 export const CORS: Record<string, string> = {
@@ -127,6 +140,20 @@ export const CORS: Record<string, string> = {
 	'access-control-allow-methods': 'GET, POST, OPTIONS',
 	'access-control-max-age': '86400',
 };
+
+export function signalHeaders(
+	url: string,
+	origin: string | undefined,
+	turn: RouterOpts['turn']
+): Record<string, string> {
+	if (split(url).pathname !== ROUTES.turn) return CORS;
+	const headers = { ...CORS };
+	headers['cache-control'] = 'no-store';
+	headers.vary = 'Origin';
+	if (origin && turn?.origins.has(origin)) headers['access-control-allow-origin'] = origin;
+	else delete headers['access-control-allow-origin'];
+	return headers;
+}
 
 const ok = (value: unknown): Reply => ({ status: 200, type: 'application/json', body: JSON.stringify(value) });
 

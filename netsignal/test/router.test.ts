@@ -16,12 +16,19 @@ const ROOM = {
 function world(opts: RouterOpts = {}) {
 	let t = 1_000_000;
 	const route = makeRouter({ now: () => t, requestsPerMinute: 0, ...opts });
-	const call = async <T>(method: string, url: string, body?: unknown, remote = 'a'): Promise<{ status: number; body: T }> => {
+	const call = async <T>(
+		method: string,
+		url: string,
+		body?: unknown,
+		remote = 'a',
+		origin?: string
+	): Promise<{ status: number; body: T }> => {
 		const reply = (await route({
 			method,
 			url,
 			body: body === undefined ? '' : JSON.stringify(body),
 			remote,
+			origin,
 		}))!;
 		return { status: reply.status, body: JSON.parse(reply.body) as T };
 	};
@@ -29,6 +36,46 @@ function world(opts: RouterOpts = {}) {
 }
 
 describe('router', () => {
+	it('keeps TURN optional and checks site, room and room access before issuing', async () => {
+		const origin = 'https://game.example';
+		let issued = 0;
+		const w = world({
+			turn: {
+				origins: new Set([origin]),
+				async issue() {
+					issued++;
+					return { ttl: 3600, iceServers: [{ urls: 'turn:relay.example', username: 'u', credential: 'c' }] };
+				},
+			},
+		});
+		const {
+			body: { id, secret },
+		} = await w.call<HostRes>('POST', '/api/host', {
+			game: 'g',
+			room: { ...ROOM, password: 'friend' },
+		});
+		const path = '/api/turn';
+		const req = { game: 'g', id };
+		expect((await world().call('POST', path, req, 'ip', origin)).status).toBe(404);
+		expect((await w.call('POST', path, { ...req, secret }, 'ip', 'https://elsewhere.example')).status).toBe(403);
+		expect((await w.call('POST', path, { ...req, secret }, '?', origin)).status).toBe(403);
+		expect((await w.call('POST', path, { ...req, game: 'other', secret }, 'ip', origin)).status).toBe(404);
+		expect((await w.call('POST', path, req, 'ip', origin)).status).toBe(403);
+		expect(
+			(await w.call('POST', path, { ...req, secret: 'wrong_secret_abcdefghijklmn' }, 'ip', origin)).status
+		).toBe(403);
+		expect(issued).toBe(0);
+		expect((await w.call('POST', path, { ...req, password: 'friend' }, 'ip', origin)).status).toBe(200);
+		expect((await w.call('POST', path, { ...req, secret }, 'ip', origin)).status).toBe(200);
+		expect(issued).toBe(2);
+
+		for (let i = 2; i < 32; i++) {
+			expect((await w.call('POST', path, { ...req, secret }, 'ip', origin)).status).toBe(200);
+		}
+		expect((await w.call('POST', path, { ...req, secret }, 'ip', origin)).status).toBe(429);
+		expect(issued).toBe(32);
+	});
+
 	it('lists a hosted room without its secret, and drops it when the host stops refreshing', async () => {
 		const w = world();
 		const host = (await w.call<HostRes>('POST', '/api/host', { game: 'g', room: ROOM })).body;
@@ -54,6 +101,47 @@ describe('router', () => {
 		const again = (await w.call<HostRes>('POST', '/api/host', { game: 'g', secret: host.secret, room: ROOM })).body;
 		expect(again.id).toBe(host.id);
 		expect((await w.call<RoomsRes>('GET', '/api/rooms?game=g')).body.rooms).toHaveLength(1);
+	});
+
+	it('reuses fixed ids across expiry and rejects the previous opening’s credentials', async () => {
+		const w = world();
+		const fixedRoomKey = crypto.randomUUID();
+		const open = (room = ROOM, game = 'g', key = fixedRoomKey) =>
+			w.call<HostRes>('POST', '/api/host', { game, room, fixedRoomKey: key });
+		const first = (await open()).body;
+		w.advance(200_000);
+		const second = (await open({ ...ROOM, name: 'reopened' })).body;
+		expect(second.id).toBe(first.id);
+		expect(second.secret).not.toBe(first.secret);
+
+		const stale = { game: 'g', secret: first.secret };
+		const current = { game: 'g', secret: second.secret };
+		const join = { game: 'g', id: second.id, name: 'guest', sdp: 'offer' };
+		expect((await w.call('POST', '/api/join', join)).status).toBe(200);
+		expect((await w.call('POST', '/api/host', { ...stale, room: ROOM })).status).toBe(404);
+		await w.call('POST', '/api/drop', stale);
+		const heartbeat = await w.call<HostRes>('POST', '/api/host', current);
+		expect(heartbeat.body.offers).toHaveLength(1);
+		const list = (await w.call<RoomsRes>('GET', '/api/rooms?game=g')).body;
+		expect(list.rooms).toEqual([expect.objectContaining({ id: second.id, name: 'reopened' })]);
+		expect(JSON.stringify(list)).not.toContain(second.secret);
+
+		await w.call('POST', '/api/drop', current);
+		expect((await w.call('POST', '/api/join', join)).status).toBe(404);
+		expect((await open()).body.id).toBe(first.id);
+		expect((await open(ROOM, 'other')).body.id).not.toBe(first.id);
+		expect((await open(ROOM, 'g', crypto.randomUUID())).body.id).not.toBe(first.id);
+		const privateRoom = { ...ROOM, private: true };
+		const privateId = (await open(privateRoom)).body.id;
+		expect(privateId).not.toBe(first.id);
+		expect((await open(privateRoom)).body.id).toBe(privateId);
+		expect((await w.call<RoomsRes>('GET', '/api/rooms?game=g')).body.rooms.map(({ id }) => id)).not.toContain(
+			privateId
+		);
+		for (const room of [ROOM, privateRoom]) {
+			const random = () => w.call<HostRes>('POST', '/api/host', { game: 'g', room });
+			expect((await random()).body.id).not.toBe((await random()).body.id);
+		}
 	});
 
 	it('carries one offer to the host and one answer back', async () => {
@@ -215,7 +303,8 @@ describe('router', () => {
 
 	it('keeps a private room out of the list and open to whoever knows its id', async () => {
 		const w = world();
-		const { id } = (await w.call<HostRes>('POST', '/api/host', { game: 'g', room: { ...ROOM, private: true } })).body;
+		const { id } = (await w.call<HostRes>('POST', '/api/host', { game: 'g', room: { ...ROOM, private: true } }))
+			.body;
 		expect((await w.call<RoomsRes>('GET', '/api/rooms?game=g')).body.rooms).toEqual([]);
 		expect((await joinWith(w, id)).status).toBe(200);
 	});

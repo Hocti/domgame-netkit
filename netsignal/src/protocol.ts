@@ -7,6 +7,7 @@ export const ROUTES = {
 	host: '/api/host',
 	drop: '/api/drop',
 	join: '/api/join',
+	turn: '/api/turn',
 	answer: '/api/answer',
 	health: '/api/health',
 } as const;
@@ -16,14 +17,16 @@ export type RoomsRes = { v: number; now: number; rooms: SignalRoom[] };
 /**
  * One call is announce, heartbeat and mailbox collection at once. `room` is sent when the room
  * changed and on every heartbeat; a call without it only collects offers. Omit `secret` to open a
- * new room: the reply carries the one to keep.
+ * new room: the reply carries the one to keep. A room can reuse its ID with a persistent key.
  */
-export type HostReq = { game: string; secret?: string; room?: RoomInfo };
+export type HostReq = { game: string; secret?: string; room?: RoomInfo; fixedRoomKey?: string };
 export type HostRes = { v: number; id: string; secret: string; policy: SignalPolicy; offers: Offer[] };
 
 export type DropReq = { game: string; secret: string };
 export type JoinReq = { game: string; id: string; name: string; sdp: string; password?: string };
 export type JoinRes = { v: number; offer: string; policy: SignalPolicy };
+export type TurnReq = { game: string; id: string } & ({ secret: string } | { password?: string });
+export type TurnRes = { iceServers: RTCIceServer[]; ttl: number };
 export type AnswerReq = { game: string; secret: string; offer: string; answer: Answer };
 /** `answer` is null until the host has replied. It can be read again for a short while. */
 export type AnswerRes = { v: number; answer: Answer | null };
@@ -85,8 +88,14 @@ export function parseOfferId(v: unknown): string {
 }
 
 function parseSecret(v: unknown): string {
-	if (typeof v !== 'string' || !SECRET.test(v)) throw bad('secret is not a room secret');
+	if (typeof v !== 'string' || !(SECRET.test(v) || /^[a-z2-7]{10}\.[A-Za-z0-9_-]{32}$/.test(v)))
+		throw bad('secret is not a room secret');
 	return v;
+}
+
+function parseFixedRoomKey(value: unknown): string {
+	if (typeof value !== 'string' || !SECRET.test(value)) throw bad('invalid fixed room key');
+	return value;
 }
 
 function parseSdp(v: unknown): string {
@@ -135,6 +144,7 @@ export function parseHost(v: unknown): HostReq {
 	return {
 		game: parseGame(o.game),
 		secret: o.secret === undefined ? undefined : parseSecret(o.secret),
+		fixedRoomKey: o.fixedRoomKey === undefined ? undefined : parseFixedRoomKey(o.fixedRoomKey),
 		room: o.room === undefined ? undefined : parseRoomInfo(o.room),
 	};
 }
@@ -153,6 +163,14 @@ export function parseJoin(v: unknown): JoinReq {
 		sdp: parseSdp(o.sdp),
 		password: parsePassword(o.password),
 	};
+}
+
+export function parseTurn(v: unknown): TurnReq {
+	const o = record(v);
+	const room = { game: parseGame(o.game), id: parseRoomId(o.id) };
+	return o.secret === undefined
+		? { ...room, password: parsePassword(o.password) }
+		: { ...room, secret: parseSecret(o.secret) };
 }
 
 export function parseAnswer(v: unknown): AnswerReq {

@@ -1,4 +1,5 @@
-import { CORS, makeRouter } from '../server/router.ts';
+import { cloudflareTurn } from '../server/cloudflareTurn.ts';
+import { makeRouter, signalHeaders } from '../server/router.ts';
 import { PostgresStore, RedisStore, neonHttpCall, upstashCall } from '../src/store.ts';
 
 /**
@@ -14,6 +15,7 @@ import { PostgresStore, RedisStore, neonHttpCall, upstashCall } from '../src/sto
 const redisUrl = process.env.KV_REST_API_URL ?? process.env.UPSTASH_REDIS_REST_URL;
 const redisToken = process.env.KV_REST_API_TOKEN ?? process.env.UPSTASH_REDIS_REST_TOKEN;
 const database = process.env.DATABASE_URL;
+const turn = cloudflareTurn(process.env.TURN_KEY_ID, process.env.TURN_KEY_API_TOKEN, process.env.TURN_ALLOWED_ORIGINS);
 
 const route = makeRouter({
 	store:
@@ -23,21 +25,27 @@ const route = makeRouter({
 				? new PostgresStore(neonHttpCall(database))
 				: undefined,
 	requireSharedStore: true,
+	turn,
 });
 
 async function handle(req: Request): Promise<Response> {
+	const origin = req.headers.get('origin') ?? undefined;
+	const headers = signalHeaders(req.url, origin, turn);
+	const forwarded = req.headers.get('x-vercel-forwarded-for') ?? req.headers.get('x-forwarded-for');
 	const reply = await route({
 		method: req.method,
 		url: req.url,
 		body: req.method === 'POST' ? await req.text() : '',
 		// The platform's proxy terminates the connection and always rewrites this header.
-		remote: req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() || '?',
+		remote: forwarded?.split(',')[0]?.trim() || '?',
+		origin,
 	});
 	if (!reply)
-		return new Response('netsignal\n', { headers: { 'content-type': 'text/plain; charset=utf-8', ...CORS } });
-	return new Response(reply.body, { status: reply.status, headers: { 'content-type': reply.type, ...CORS } });
+		return new Response('netsignal\n', { headers: { 'content-type': 'text/plain; charset=utf-8', ...headers } });
+	return new Response(reply.body, { status: reply.status, headers: { 'content-type': reply.type, ...headers } });
 }
 
 export const GET = handle;
 export const POST = handle;
-export const OPTIONS = (): Response => new Response(null, { status: 204, headers: CORS });
+export const OPTIONS = (req: Request): Response =>
+	new Response(null, { status: 204, headers: signalHeaders(req.url, req.headers.get('origin') ?? undefined, turn) });

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { SignalClient } from '@domgame-netkit/netsignal';
+import { roomInLink, roomLink, SignalClient } from '@domgame-netkit/netsignal';
 import { createSignalServer, type SignalServer } from '@domgame-netkit/netsignal/server';
 import { Ch, P2pLobby, type NetEvents, type Rendezvous } from '../src/index';
 import { FakeRtcWorld } from './fakeRtc';
@@ -31,6 +31,78 @@ async function waitFor(done: () => boolean | Promise<boolean>, everyMs = 10): Pr
 }
 
 describe('p2p lobby over a netsignal server', () => {
+	it.each(['public', 'private'] as const)(
+		'joins a reopened %s room with its original invite link',
+		async (visibility) => {
+			server = await createSignalServer({ port: 0, pollMs: 20 });
+			const rtc = new FakeRtcWorld();
+			const make = async (name: string, fixedRoomKey?: string) => {
+				const lobby = new P2pLobby({
+					name,
+					rendezvous: new SignalClient(server!.url, 'test-game', { fixedRoomKey }),
+					factory: rtc.factoryFor(name),
+				});
+				lobbies.push(lobby);
+				await lobby.init();
+				return lobby;
+			};
+			const key = crypto.randomUUID();
+			const first = await make('first', key);
+			const original = await first.createRoom({ name: 'den', maxMembers: 2, visibility, fixedId: true });
+			const invite = roomLink('https://game.example/', original.id);
+			first.dispose();
+
+			const host = await make('reopened', key);
+			const reopened = await host.createRoom({ name: 'new den', maxMembers: 2, visibility, fixedId: true });
+			expect(reopened.id).toBe(original.id);
+			const guest = await make('guest');
+			const joined = await guest.joinRoom(roomInLink(invite)!);
+			expect(joined.members.map((member) => member.name)).toContain('reopened');
+		}
+	);
+
+	it('adds optional TURN to both sides of a signalled connection', async () => {
+		const origin = 'https://game.example';
+		const relay = { urls: 'turn:relay.example', username: 'user', credential: 'password' };
+		server = await createSignalServer({
+			port: 0,
+			pollMs: 20,
+			turn: { origins: new Set([origin]), issue: async () => ({ iceServers: [relay], ttl: 3600 }) },
+		});
+		const rtc = new FakeRtcWorld();
+		const configs = new Map<string, RTCConfiguration>();
+		const make = async (name: string): Promise<P2pLobby> => {
+			const rendezvous = new SignalClient(server!.url, 'turn-test', {
+				fetch: (input, init) => {
+					const headers = new Headers(init?.headers);
+					headers.set('origin', origin);
+					return fetch(input, { ...init, headers });
+				},
+			});
+			const factory = rtc.factoryFor(name);
+			const lobby = new P2pLobby({
+				name,
+				rendezvous,
+				iceServers: [{ urls: 'stun:stun.example' }],
+				factory: (config = {}) => {
+					if (!configs.has(name)) configs.set(name, config);
+					return factory(config);
+				},
+			});
+			lobbies.push(lobby);
+			await lobby.init();
+			return lobby;
+		};
+		const host = await make('host');
+		const guest = await make('guest');
+		const room = await host.createRoom({ name: 'TURN', maxMembers: 2, password: 'friend' });
+		await guest.joinRoom(room.id, { password: 'friend' });
+		for (const config of [configs.get('host'), configs.get('guest')]) {
+			expect(config?.iceServers).toEqual([{ urls: 'stun:stun.example' }, relay]);
+			expect(config?.iceTransportPolicy).toBeUndefined();
+		}
+	});
+
 	it('hosts, lists, joins, plays and closes through HTTP signalling', { timeout: 30_000 }, async () => {
 		server = await createSignalServer({ port: 0, pollMs: 20 });
 		const rtc = new FakeRtcWorld();

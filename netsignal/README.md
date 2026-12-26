@@ -24,6 +24,12 @@ A host refreshes its room every 30 s and the record expires after 90 s without o
 room accepts players the host also collects offers every 2.5 s; a full or locked room costs one
 request per heartbeat.
 
+For fixed IDs, configure `SignalClient` with a persistent random `fixedRoomKey` and pass
+`{ fixedId: true }` to the third parameter of `host` (or in `P2pLobby.createRoom` options).
+Store the key with the host's local settings and keep it out of room data and invite links.
+Each game has separate fixed IDs for public and private rooms. By default, each opening
+receives a random ID.
+
 ## Use
 
 ```ts
@@ -91,10 +97,26 @@ pnpm run deploy      # builds dist/vercel/ and deploys it to the Vercel project 
 
 `GET /api/health` says which store a deployment is on: `"store":"shared"` is a working one.
 
+### Optional Cloudflare Realtime TURN
+
+Create a dedicated key with `npx cf realtime turn keys create --name netsignal-production`.
+Set its ID and secret as `TURN_KEY_ID` and `TURN_KEY_API_TOKEN` in Vercel's Production environment.
+Set `TURN_ALLOWED_ORIGINS` to a comma-separated list of exact HTTPS game origins without trailing
+slashes, then deploy. All three variables are optional as a group.
+
+`POST /api/turn` issues one-hour credentials for a live room. Guests pass the room password for
+password-protected rooms, and hosts prove ownership with the room secret. Shared limits per hour
+are 32 per client IP (IPv6 prefix), 80 per room, and 250 per deployment store. The site list
+applies to browser origins. HTTP clients can claim an origin, and issued credentials can be
+reused until they expire, so these limits mitigate abuse in anonymous deployments.
+
+Updated P2P clients gather relay candidates alongside their existing ICE candidates. WebRTC
+can use direct paths and falls back to a relay as needed. With TURN disabled or unavailable,
+clients continue with their existing ICE servers. Cloudflare carries relay traffic.
+
 ## Limits worth knowing
 
-- **No TURN.** Two players who cannot reach each other directly (symmetric NAT on either side,
-  some mobile and office networks) cannot connect. The server never relays traffic.
+- **Direct paths can fail.** Some mobile and office networks need a configured TURN relay.
 - **Anyone may list a room.** There are no accounts. A room is owned by whoever holds its secret,
   and its id is a hash of that secret.
 - **A host that crashes stays listed for up to 90 s.** Joining it fails after the offer times out.

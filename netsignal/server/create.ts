@@ -1,5 +1,5 @@
 import { createServer, type IncomingMessage } from 'node:http';
-import { CORS, MAX_BODY_BYTES, makeRouter, type RouterOpts, type SignalRouter } from './router.ts';
+import { MAX_BODY_BYTES, makeRouter, signalHeaders, type RouterOpts, type SignalRouter } from './router.ts';
 
 export type SignalServerOpts = RouterOpts & {
 	port?: number;
@@ -21,8 +21,11 @@ export async function createSignalServer(opts: SignalServerOpts = {}): Promise<S
 	const router = makeRouter(opts);
 
 	const server = createServer(async (req, res) => {
+		const url = req.url ?? '/';
+		const origin = req.headers.origin;
+		const headers = signalHeaders(url, origin, opts.turn);
 		if (req.method === 'OPTIONS') {
-			res.writeHead(204, CORS);
+			res.writeHead(204, headers);
 			res.end();
 			return;
 		}
@@ -33,16 +36,17 @@ export async function createSignalServer(opts: SignalServerOpts = {}): Promise<S
 			: '';
 		const reply = await router({
 			method: req.method ?? 'GET',
-			url: req.url ?? '/',
+			url,
+			origin,
 			body: req.method === 'POST' ? await readBody(req) : '',
 			remote: forwarded || req.socket.remoteAddress || '?',
 		});
 		if (!reply) {
-			res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', ...CORS });
+			res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', ...headers });
 			res.end('netsignal\n');
 			return;
 		}
-		res.writeHead(reply.status, { 'content-type': reply.type, ...CORS });
+		res.writeHead(reply.status, { 'content-type': reply.type, ...headers });
 		res.end(reply.body);
 	});
 

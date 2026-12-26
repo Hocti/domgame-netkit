@@ -12,11 +12,13 @@ export interface SignalStore {
 	/** False for a store that lives in one process: on a serverless platform that is no store. */
 	readonly shared: boolean;
 	putRoom(room: StoredRoom): Promise<void>;
+	/** Refresh only while the stored room still belongs to this opening. */
+	refreshRoom(room: StoredRoom, lease: string): Promise<void>;
 	/** Null when unknown or expired. */
 	getRoom(id: RoomId): Promise<StoredRoom | null>;
 	listRooms(game: GameId): Promise<StoredRoom[]>;
 	countRooms(game: GameId): Promise<number>;
-	dropRoom(game: GameId, id: RoomId): Promise<void>;
+	dropRoom(game: GameId, id: RoomId, lease?: string): Promise<void>;
 	/** Appends and answers how many are now waiting. */
 	pushOffer(room: RoomId, offer: QueuedOffer, ttlMs: number): Promise<number>;
 	/** Removes the offer just pushed, when the mailbox turned out to be over its limit. */
@@ -57,6 +59,10 @@ export class MemoryStore implements SignalStore {
 		this.rooms.set(room.id, room);
 	}
 
+	async refreshRoom(room: StoredRoom, lease: string): Promise<void> {
+		if (this.rooms.get(room.id)?.lease === lease) this.rooms.set(room.id, room);
+	}
+
 	async getRoom(id: RoomId): Promise<StoredRoom | null> {
 		const r = this.rooms.get(id);
 		return r && r.expires > this.now() ? r : null;
@@ -71,9 +77,10 @@ export class MemoryStore implements SignalStore {
 		return (await this.listRooms(game)).length;
 	}
 
-	async dropRoom(_game: GameId, id: RoomId): Promise<void> {
-		this.rooms.delete(id);
-		this.boxes.delete(id);
+	async dropRoom(game: GameId, id: RoomId, lease?: string): Promise<void> {
+		const room = this.rooms.get(id);
+		if (room?.game === game && room.lease === lease) this.rooms.delete(id);
+		this.boxes.delete(lease ?? id);
 	}
 
 	async pushOffer(room: RoomId, offer: QueuedOffer, ttlMs: number): Promise<number> {
@@ -160,6 +167,7 @@ export class RedisStore implements SignalStore {
 	}
 
 	async putRoom(room: StoredRoom): Promise<void> {
+		if (room.lease) return this.writeLeasedRoom(room);
 		const now = this.now();
 		const ttl = Math.max(1, room.expires - now);
 		await Promise.all([
@@ -167,6 +175,35 @@ export class RedisStore implements SignalStore {
 			this.call('ZADD', this.index(room.game), room.expires, room.id),
 			this.call('ZREMRANGEBYSCORE', this.index(room.game), '-inf', now),
 		]);
+	}
+
+	async refreshRoom(room: StoredRoom, lease: string): Promise<void> {
+		await this.writeLeasedRoom(room, lease);
+	}
+
+	private async writeLeasedRoom(room: StoredRoom, expectedLease = ''): Promise<void> {
+		const now = this.now();
+		await this.call(
+			'EVAL',
+			`
+			if ARGV[1] ~= '' then
+				local old = redis.call('GET', KEYS[1])
+				if not old or cjson.decode(old).lease ~= ARGV[1] then return end
+			end
+			redis.call('SET', KEYS[1], ARGV[2], 'PX', ARGV[3])
+			redis.call('ZADD', KEYS[2], ARGV[4], ARGV[5])
+			redis.call('ZREMRANGEBYSCORE', KEYS[2], '-inf', ARGV[6])
+		`,
+			2,
+			this.room(room.id),
+			this.index(room.game),
+			expectedLease,
+			JSON.stringify(room),
+			Math.max(1, room.expires - now),
+			room.expires,
+			room.id,
+			now
+		);
 	}
 
 	async getRoom(id: RoomId): Promise<StoredRoom | null> {
@@ -191,8 +228,32 @@ export class RedisStore implements SignalStore {
 		return Number(await this.call('ZCOUNT', this.index(game), `(${this.now()}`, '+inf')) || 0;
 	}
 
-	async dropRoom(game: GameId, id: RoomId): Promise<void> {
-		await Promise.all([this.call('DEL', this.room(id), this.box(id)), this.call('ZREM', this.index(game), id)]);
+	async dropRoom(game: GameId, id: RoomId, lease?: string): Promise<void> {
+		if (!lease) {
+			await Promise.all([this.call('DEL', this.room(id), this.box(id)), this.call('ZREM', this.index(game), id)]);
+			return;
+		}
+		await this.call(
+			'EVAL',
+			`
+			local old = redis.call('GET', KEYS[1])
+			if old then
+				local room = cjson.decode(old)
+				if room.lease == ARGV[1] and room.game == ARGV[2] then
+					redis.call('DEL', KEYS[1])
+					redis.call('ZREM', KEYS[2], ARGV[3])
+				end
+			end
+			redis.call('DEL', KEYS[3])
+		`,
+			3,
+			this.room(id),
+			this.index(game),
+			this.box(lease),
+			lease,
+			game,
+			id
+		);
 	}
 
 	async pushOffer(room: RoomId, offer: QueuedOffer, ttlMs: number): Promise<number> {
@@ -326,6 +387,15 @@ export class PostgresStore implements SignalStore {
 		);
 	}
 
+	async refreshRoom(room: StoredRoom, lease: string): Promise<void> {
+		await this.sql(`UPDATE ${this.rooms} SET body = $2, expires = $3 WHERE id = $1 AND body::json->>'lease' = $4`, [
+			room.id,
+			JSON.stringify(room),
+			room.expires,
+			lease,
+		]);
+	}
+
 	async getRoom(id: RoomId): Promise<StoredRoom | null> {
 		const rows = await this.sql(`SELECT body FROM ${this.rooms} WHERE id = $1 AND expires > $2`, [id, this.now()]);
 		return parse<StoredRoom>(rows[0]?.[0]);
@@ -347,10 +417,11 @@ export class PostgresStore implements SignalStore {
 		return Number(rows[0]?.[0]) || 0;
 	}
 
-	async dropRoom(_game: GameId, id: RoomId): Promise<void> {
+	async dropRoom(game: GameId, id: RoomId, lease?: string): Promise<void> {
 		await this.sql(
-			`WITH box AS (DELETE FROM ${this.offers} WHERE room = $1) DELETE FROM ${this.rooms} WHERE id = $1`,
-			[id]
+			`WITH box AS (DELETE FROM ${this.offers} WHERE room = $4)
+			DELETE FROM ${this.rooms} WHERE id = $1 AND game = $2 AND COALESCE(body::json->>'lease', '') = $3`,
+			[id, game, lease ?? '', lease ?? id]
 		);
 	}
 
