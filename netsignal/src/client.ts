@@ -85,7 +85,7 @@ export function signalBaseUrl(input: string): string | null {
 export class SignalClient {
 	readonly base: string;
 	readonly game: string;
-	private readonly fixedRoomKey?: string;
+	private fixedRoomKey?: string;
 	private readonly fetchFn: typeof fetch;
 	private readonly timeoutMs: number;
 	private guestTurn?: { id: RoomId; password?: string; value: CachedTurn };
@@ -100,6 +100,17 @@ export class SignalClient {
 
 	async health(signal?: AbortSignal): Promise<HealthRes> {
 		return this.request<HealthRes>('GET', ROUTES.health, undefined, signal);
+	}
+
+	/** A known code is required even for a private listing. Older servers may ignore the query. */
+	async lookup(id: RoomId, signal?: AbortSignal): Promise<SignalRoom | null> {
+		const res = await this.request<RoomsRes>(
+			'GET',
+			`${ROUTES.rooms}?game=${encodeURIComponent(this.game)}&id=${encodeURIComponent(id)}`,
+			undefined,
+			signal
+		);
+		return res.rooms.find((r) => r.id === id) ?? null;
 	}
 
 	async list(signal?: AbortSignal): Promise<SignalRoom[]> {
@@ -144,8 +155,12 @@ export class SignalClient {
 	}
 
 	/** Open a room and keep it listed until the returned {@link Hosting} is closed. */
-	async host(room: RoomInfo, handlers: HostHandlers, opts: { fixedId?: boolean } = {}): Promise<Hosting> {
-		const fixedRoomKey = opts.fixedId ? this.fixedRoomKey : undefined;
+	async host(
+		room: RoomInfo,
+		handlers: HostHandlers,
+		opts: { fixedId?: boolean; replacementKey?: string } = {}
+	): Promise<Hosting> {
+		const fixedRoomKey = opts.fixedId ? (opts.replacementKey ?? this.fixedRoomKey) : undefined;
 		if (opts.fixedId && !fixedRoomKey) throw new SignalError('unsupported', 'A fixed room ID requires a host key.');
 		const first = await this.request<HostRes>('POST', ROUTES.host, {
 			game: this.game,
@@ -158,6 +173,7 @@ export class SignalClient {
 			);
 			throw new SignalError('unsupported', 'This server does not support fixed room IDs.');
 		}
+		if (opts.fixedId && opts.replacementKey) this.fixedRoomKey = opts.replacementKey;
 		return new Hosting(this, first, room, handlers);
 	}
 

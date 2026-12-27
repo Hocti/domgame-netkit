@@ -77,6 +77,11 @@ export class Rendezvous {
 		};
 	}
 
+	async lookup(game: string, id: string): Promise<RoomsRes> {
+		const room = await this.store.getRoom(id);
+		return { v: PROTOCOL_VERSION, now: this.now(), rooms: room?.game === game ? [publicView(room)] : [] };
+	}
+
 	async list(game: string): Promise<RoomsRes> {
 		const now = this.now();
 		const rooms = (await this.store.listRooms(game))

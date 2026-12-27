@@ -134,6 +134,13 @@ describe('router', () => {
 		const privateRoom = { ...ROOM, private: true };
 		const privateId = (await open(privateRoom)).body.id;
 		expect(privateId).not.toBe(first.id);
+		const lookup = async (game: string) =>
+			(await w.call<RoomsRes>('GET', '/api/rooms?game=' + game + '&id=' + privateId)).body.rooms;
+		expect(await lookup('other')).toEqual([]);
+		const found = await lookup('g');
+		expect(found).toEqual([expect.objectContaining({ id: privateId })]);
+		expect(found[0]).not.toHaveProperty('lease');
+		expect(found[0]).not.toHaveProperty('lock');
 		expect((await open(privateRoom)).body.id).toBe(privateId);
 		expect((await w.call<RoomsRes>('GET', '/api/rooms?game=g')).body.rooms.map(({ id }) => id)).not.toContain(
 			privateId

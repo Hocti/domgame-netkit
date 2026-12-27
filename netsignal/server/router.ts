@@ -66,6 +66,8 @@ export function makeRouter(opts: RouterOpts = {}): SignalRouter {
 			switch (pathname) {
 				case ROUTES.rooms:
 					if (req.method !== 'GET') return notAllowed();
+					if (query.has('id'))
+						return ok(await rendezvous.lookup(parseGame(query.get('game')), parseRoomId(query.get('id'))));
 					return ok(await rendezvous.list(parseGame(query.get('game'))));
 				case ROUTES.host:
 					if (req.method !== 'POST') return notAllowed();

@@ -58,8 +58,54 @@ describe('p2p lobby over a netsignal server', () => {
 			const guest = await make('guest');
 			const joined = await guest.joinRoom(roomInLink(invite)!);
 			expect(joined.members.map((member) => member.name)).toContain('reopened');
+			const replacementKey = crypto.randomUUID();
+			await host.changeAccess({ rotate: true, replacementKey });
+			const rotated = host.room!.id;
+			expect(rotated).not.toBe(original.id);
+			await host.leaveRoom();
+			const next = await make('next', replacementKey);
+			expect((await next.createRoom({ name: 'next', maxMembers: 2, visibility, fixedId: true })).id).toBe(
+				rotated
+			);
 		}
 	);
+
+	it('rotates a live private invite, keeps members and enforces new access at the hub and the listing', async () => {
+		server = await createSignalServer({ port: 0, pollMs: 20 });
+		const rtc = new FakeRtcWorld();
+		const make = async (name: string) => {
+			const l = new P2pLobby({
+				name,
+				rendezvous: new SignalClient(server!.url, 'doors'),
+				factory: rtc.factoryFor(name),
+			});
+			lobbies.push(l);
+			await l.init();
+			return l;
+		};
+		const host = await make('host'),
+			guest = await make('guest'),
+			other = await make('other');
+		const room = await host.createRoom({ name: 'house', maxMembers: 5, visibility: 'private' });
+		expect(await guest.listRooms()).toEqual([]);
+		expect((await guest.lookupRoom(room.id))?.name).toBe('house');
+		await guest.joinRoom(room.id);
+		await expect(guest.changeAccess({ rotate: true })).rejects.toMatchObject({ code: 'not_host' });
+		await host.changeAccess({ visibility: 'public', password: 'new' });
+		await waitFor(() => guest.room?.id !== room.id);
+		const id = host.room!.id;
+		expect(guest.room?.id).toBe(id);
+		expect(await other.lookupRoom(room.id)).toBeNull();
+		expect((await other.listRooms())[0]?.locked).toBe(true);
+		await expect(other.joinRoom(id)).rejects.toMatchObject({ code: 'wrong_password' });
+		await other.joinRoom(id, { password: 'new' });
+		await host.setJoinable(false);
+		await waitFor(async () => !(await other.lookupRoom(id))?.joinable, LIST_MS);
+		await host.changeAccess({ password: '' });
+		await host.setJoinable(true);
+		await waitFor(async () => (await other.lookupRoom(id))?.locked === false, LIST_MS);
+		expect(host.room?.members).toHaveLength(3);
+	});
 
 	it('adds optional TURN to both sides of a signalled connection', async () => {
 		const origin = 'https://game.example';

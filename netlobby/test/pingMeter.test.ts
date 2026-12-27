@@ -17,7 +17,10 @@ function table(names: string[], oneWayMs: number) {
 			const copy = data.slice();
 			for (const other of names)
 				if (other !== id && (to === 'all' || to === other))
-					setTimeout(() => emit(other, 'message', { from: id, ch: ch as NetMessage['ch'], data: copy, mode }), oneWayMs);
+					setTimeout(
+						() => emit(other, 'message', { from: id, ch: ch as NetMessage['ch'], data: copy, mode }),
+						oneWayMs
+					);
 		},
 		on: (ev: string, cb: Cb) => {
 			const set = listeners.get(id)!.get(ev) ?? new Set<Cb>();
@@ -48,11 +51,30 @@ describe('PingMeter', () => {
 		expect(vi.getTimerCount()).toBe(0);
 	});
 
+	it('reports lost probes only once due and forgets them on leave', async () => {
+		vi.useFakeTimers({ toFake: ['setTimeout', 'setInterval', 'clearInterval', 'performance'] });
+		const { ends, emit } = table(['a', 'b', 'silent'], 20);
+		const a = new PingMeter(ends[0]!),
+			b = new PingMeter(ends[1]!);
+		await vi.advanceTimersByTimeAsync(8100);
+		expect(a.quality('b')).toEqual({ jitterMs: 0, lossPercent: 0 });
+		expect(a.quality('silent').lossPercent).toBe(100);
+		emit('a', 'memberLeave', { id: 'silent', reason: 'quit' });
+		expect(a.quality('silent').lossPercent).toBeUndefined();
+		a.dispose();
+		b.dispose();
+	});
+
 	it('ignores packets that are not its own', () => {
 		const { ends, emit } = table(['a', 'b'], 1);
 		const meter = new PingMeter(ends[0]!);
 		emit('a', 'message', { from: 'b', ch: 4, data: new Uint8Array(3), mode: 'unreliable' });
-		emit('a', 'message', { from: 'b', ch: 4, data: new Uint8Array([1, 255, 255, 1, 1, 1, 1, 1, 1]), mode: 'unreliable' });
+		emit('a', 'message', {
+			from: 'b',
+			ch: 4,
+			data: new Uint8Array([1, 255, 255, 1, 1, 1, 1, 1, 1]),
+			mode: 'unreliable',
+		});
 		emit('a', 'message', { from: 'b', ch: 1, data: new Uint8Array(9), mode: 'reliable' });
 		expect(meter.of('b')).toBeUndefined();
 		meter.dispose();

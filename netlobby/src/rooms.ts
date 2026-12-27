@@ -249,6 +249,20 @@ export class RoomDirectory {
 		return this.toAll(room, (to) => ({ to, room: this.view(room), events: [{ ev: 'memberDataChanged', member }] }));
 	}
 
+	/** A local P2P host can replace the invitation without replacing any connected peer. */
+	changeDoor(from: PeerId, id: RoomId, visibility: RoomVisibility, password?: string): Notice[] {
+		const room = this.roomOf(from);
+		if (room.hostId !== from) throw new NetError('not_host', 'only the host may change access');
+		if (room.id !== id && this.rooms.has(id)) throw new NetError('already_in_room', 'room id in use');
+		room.password = checkPassword(password);
+		room.visibility = visibility;
+		this.rooms.delete(room.id);
+		room.id = id;
+		this.rooms.set(id, room);
+		for (const member of room.members) this.peer(member).roomId = id;
+		return this.setRoomData(from, {});
+	}
+
 	setJoinable(from: PeerId, v: boolean): Notice[] {
 		const room = this.roomOf(from);
 		if (room.hostId !== from) throw new NetError('not_host', 'only the host may lock the room');

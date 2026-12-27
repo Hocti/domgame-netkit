@@ -234,6 +234,10 @@ export class ServerHub {
 		});
 	}
 
+	changeDoor(...args: Parameters<RoomDirectory['changeDoor']>): void {
+		this.route(args[0], this.dir.changeDoor(...args));
+	}
+
 	/** The room of a hub that runs one, to be carried on by another machine. */
 	carry(): RoomSnapshot {
 		return this.dir.snapshot(this.dir.roomIds()[0]!);

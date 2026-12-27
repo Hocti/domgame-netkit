@@ -64,11 +64,12 @@ export type RendezvousAnswer = { sdp: string } | { refused: string };
  * reported as a transport failure.
  */
 export interface Rendezvous {
+	lookup?(id: string): Promise<(RendezvousRoomInfo & { id: string }) | null>;
 	list(signal?: AbortSignal): Promise<(RendezvousRoomInfo & { id: string })[]>;
 	host(
 		room: RendezvousRoomInfo,
 		handlers: RendezvousHandlers,
-		opts?: { fixedId?: boolean }
+		opts?: { fixedId?: boolean; replacementKey?: string }
 	): Promise<RendezvousHosting>;
 	/** Carry on a listing another machine {@link RendezvousHosting.release}d, under the same id. */
 	adopt(listing: RoomListing, room: RendezvousRoomInfo, handlers: RendezvousHandlers): RendezvousHosting;
@@ -307,6 +308,24 @@ export class P2pLobby extends BaseLobby implements INetLobby {
 
 	//rooms=========================================================================
 
+	async lookupRoom(id: RoomId): Promise<RoomBrief | null> {
+		this.requireReady();
+		const service = this.opts.rendezvous;
+		if (!service?.lookup) return (await this.listRooms()).find((r) => r.id === id) ?? null;
+		const r = await service.lookup(id);
+		return (
+			r && {
+				id: r.id,
+				name: r.name,
+				memberCount: r.players,
+				maxMembers: r.maxPlayers,
+				joinable: r.joinable,
+				locked: r.locked,
+				data: r.data,
+			}
+		);
+	}
+
 	async listRooms(opts: ListRoomsOpts = {}): Promise<RoomBrief[]> {
 		this.requireReady();
 		if (!this.opts.rendezvous) return [];
@@ -366,6 +385,7 @@ export class P2pLobby extends BaseLobby implements INetLobby {
 				throw new NetError('cancelled', 'called off');
 			}
 			this.hosting = hosting;
+			this.openedFixed = !!opts.fixedId;
 			const pair = socketPair();
 			hub.attach(pair.server, 'local');
 			const inner = this.adopt(() => pair.client);
@@ -517,6 +537,53 @@ export class P2pLobby extends BaseLobby implements INetLobby {
 		await this.inRoom().setSelfData(patch);
 	}
 
+	private changingDoor = false;
+	private openedFixed = false;
+	get ownsFixedId(): boolean {
+		return !!this.hub && this.openedFixed;
+	}
+
+	/** Change the live password or rotate the listing. Never publish a private ID on a public list. */
+	async changeAccess(opts: {
+		visibility?: RoomVisibility;
+		password?: string;
+		rotate?: boolean;
+		replacementKey?: string;
+	}): Promise<void> {
+		await this.moving;
+		const { hub, hosting, room, self } = this;
+		if (!hub || !self || !room || self.id !== room.hostId) throw new NetError('not_host', 'host only');
+		if (!hosting || !this.opts.rendezvous) throw new NetError('unsupported', 'no listing');
+		if (this.changingDoor || this.handover.giving) throw new NetError('room_locked', 'busy');
+		this.changingDoor = true;
+		const visibility = opts.visibility ?? this.door.visibility;
+		const password = opts.password === undefined ? this.door.password : opts.password || undefined;
+		let next: RendezvousHosting | undefined;
+		try {
+			if (opts.rotate || visibility !== this.door.visibility) {
+				next = await this.opts.rendezvous.host(
+					{ ...this.listing(room), private: visibility !== 'public', password, locked: !!password },
+					this.listingHandlers(),
+					{ fixedId: this.openedFixed && !!opts.replacementKey, replacementKey: opts.replacementKey }
+				);
+				if (this.hub !== hub || this.hosting !== hosting) throw new NetError('cancelled', 'room changed');
+			}
+			hub.changeDoor(self.id, next?.id ?? room.id, visibility, password);
+			this.door = { visibility, password };
+			this.hosting = next ?? hosting;
+			if (next) {
+				this.openedFixed = this.openedFixed && !!opts.replacementKey;
+				await hosting.close();
+			}
+			this.publish();
+		} catch (err) {
+			if (next && this.hosting !== next) await next.close();
+			throw err;
+		} finally {
+			this.changingDoor = false;
+		}
+	}
+
 	async setJoinable(v: boolean): Promise<void> {
 		await this.moving;
 		await this.inRoom().setJoinable(v);
@@ -542,7 +609,8 @@ export class P2pLobby extends BaseLobby implements INetLobby {
 		if (id === this._self!.id) return;
 		if (!room.members.some((m) => m.id === id))
 			throw new NetError('no_such_peer', `${id} is not in this room`, { peer: id });
-		if (this.handover.giving) throw new NetError('already_in_room', 'the room is being handed over already');
+		if (this.changingDoor || this.handover.giving)
+			throw new NetError('already_in_room', 'the room is being handed over already');
 		await this.handover.prepare(id, this.hosting !== null);
 		const listing = this.hosting?.release() ?? null;
 		const given = this.handover.commit(listing);
@@ -1110,6 +1178,7 @@ export class P2pLobby extends BaseLobby implements INetLobby {
 		void this.hosting?.close();
 		this.hosting = null;
 		this.door = OPEN;
+		this.openedFixed = false;
 		this.hub?.close();
 		this.hub = null;
 		for (const link of [...this.invites.values()]) link.drop();
