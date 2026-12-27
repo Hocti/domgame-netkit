@@ -10,6 +10,7 @@ export const ROUTES = {
 	turn: '/api/turn',
 	answer: '/api/answer',
 	health: '/api/health',
+	player: '/api/player',
 } as const;
 
 export type RoomsRes = { v: number; now: number; rooms: SignalRoom[] };

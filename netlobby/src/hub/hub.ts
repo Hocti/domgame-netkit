@@ -64,6 +64,7 @@ export class ServerHub {
 			maxMembers: opts.maxMembers ?? 4,
 			maxRooms: opts.maxRooms,
 			roomId: opts.roomId,
+			rejectHostIdentity: opts.rejectHostIdentity,
 		});
 		const honest = opts.honest ?? false;
 		// A socket can die without ever firing `close` (a killed process, a dropped wifi card on a
@@ -631,6 +632,7 @@ export type ServerHubOpts = {
 	 * leaves this off: ids there are the server's to hand out.
 	 */
 	clientIds?: boolean;
+	rejectHostIdentity?: boolean;
 };
 
 type Conn = {

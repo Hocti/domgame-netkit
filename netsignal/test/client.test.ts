@@ -28,6 +28,15 @@ const until = async (cond: () => boolean | Promise<boolean>, ms = 3000): Promise
 };
 
 describe('client against a real server', () => {
+	it('issues distinct public player UUIDs for new clients', async () => {
+		const client = new SignalClient(await start(), 'test');
+		const first = await client.issuePlayerId();
+		const second = await client.issuePlayerId();
+		expect(first).toMatch(/^[0-9a-f-]{36}$/);
+		expect(second).toMatch(/^[0-9a-f-]{36}$/);
+		expect(first).not.toBe(second);
+	});
+
 	it('hosts, lists, joins and answers end to end', async () => {
 		const url = await start();
 		const seen: Offer[] = [];

@@ -134,3 +134,4 @@ All under `/api`, JSON, `?v=1`. Errors are `{ "error": { "code", "message" } }`.
 | `POST /answer` | `{ game, secret, offer, answer }` | `{ ok }` |
 | `GET /answer` | `id`, `offer` | `{ answer }` — `null` until the host replied; stays readable for 15 s after the first read |
 | `GET /health` | | `{ ok, store }` |
+| `POST /player` | | `{ id }` — a public UUID for a new player. The caller persists it. |

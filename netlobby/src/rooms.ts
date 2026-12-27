@@ -152,6 +152,8 @@ export class RoomDirectory {
 		const p = this.peer(from);
 		if (p.roomId) throw new NetError('already_in_room', 'leave the current room first');
 		const room = this.roomOrThrow(id);
+		if (this.opts.rejectHostIdentity && this.peer(room.hostId).banKey === p.banKey)
+			throw new NetError('own_room', 'you cannot join your own room');
 		// Before anything else, so a banned player is told the one thing that will not change —
 		// not "full", which invites them to try again later.
 		if (room.banned.has(p.banKey)) throw new NetError('banned', 'you were removed from this room');
@@ -390,6 +392,7 @@ export type RoomDirectoryOpts = {
 	maxRooms?: number;
 	/** Name the next room, for a host whose room is already known elsewhere under an id. */
 	roomId?: () => RoomId;
+	rejectHostIdentity?: boolean;
 };
 
 /** A whole room, secrets included: what the machine that runs it next has to know. */

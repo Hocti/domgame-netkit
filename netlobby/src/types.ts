@@ -185,6 +185,7 @@ export type NetErrorCode =
 	| 'already_in_room'
 	| 'room_full'
 	| 'room_gone'
+	| 'own_room'
 	| 'room_locked'
 	/** The room has a password and the one given (or none) is not it. Worth asking again. */
 	| 'wrong_password'

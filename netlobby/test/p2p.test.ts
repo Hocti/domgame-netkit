@@ -37,12 +37,17 @@ class World {
 	readonly lobbies: P2pLobby[] = [];
 	private next = 1;
 
-	async join(token = `token-for-player-${this.next}`, connectTimeoutMs = 400): Promise<P2pLobby> {
+	async join(
+		token = `token-for-player-${this.next}`,
+		connectTimeoutMs = 400,
+		rejectHostIdentity = false
+	): Promise<P2pLobby> {
 		const disconnectGraceMs = 60;
 		const name = `m${this.next++}`;
 		const lobby = new P2pLobby({
 			name,
 			identityToken: token,
+			rejectHostIdentity,
 			rendezvous: this.rendezvous,
 			factory: this.rtc.factoryFor(name),
 			connectTimeoutMs,
@@ -99,6 +104,18 @@ describe('p2p (host-run hub over data channels)', () => {
 });
 
 describe('p2p lobby', () => {
+	it('refuses a guest with the host’s private identity before adding them', async () => {
+		const w = world();
+		const host = await w.join('shared-browser-token', 400, true);
+		const sameBrowser = await w.join('shared-browser-token');
+		const guest = await w.join();
+		const room = await host.createRoom({ name: 'den', maxMembers: 4 });
+		await expect(sameBrowser.joinRoom(room.id)).rejects.toMatchObject({ code: 'own_room' });
+		expect(host.room?.members).toHaveLength(1);
+		await guest.joinRoom(room.id);
+		expect(host.room?.members).toHaveLength(2);
+	});
+
 	it('lists a room under the id players join it by, and keeps the listing in step', async () => {
 		const w = world();
 		const host = await w.join();

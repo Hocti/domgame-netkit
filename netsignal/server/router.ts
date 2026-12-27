@@ -64,6 +64,9 @@ export function makeRouter(opts: RouterOpts = {}): SignalRouter {
 				return fail(new SignalError('unavailable', 'this server has no shared store configured', 503));
 
 			switch (pathname) {
+				case ROUTES.player:
+					if (req.method !== 'POST') return notAllowed();
+					return ok({ id: crypto.randomUUID() });
 				case ROUTES.rooms:
 					if (req.method !== 'GET') return notAllowed();
 					if (query.has('id'))

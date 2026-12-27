@@ -100,6 +100,8 @@ export type P2pLobbyOpts = {
 	avatarUrl?: string;
 	/** Who this player is for a ban — see `WsLobbyOpts.identityToken`. */
 	identityToken?: string;
+	/** Refuse a second connection with the current host's identity token. */
+	rejectHostIdentity?: boolean;
 	/**
 	 * Absent: rooms are listed nowhere, and the only way into one is an invite passed along by hand
 	 * ({@link P2pLobby.createInvite}).
@@ -721,6 +723,7 @@ export class P2pLobby extends BaseLobby implements INetLobby {
 			maxMembers: this.maxMembers,
 			listRooms: false,
 			clientIds: true,
+			rejectHostIdentity: this.opts.rejectHostIdentity,
 			roomId: () => this.hosting?.id ?? this.unlistedId,
 			// A data channel has no ping frame, so liveness is the client's own keepalive.
 			idleTimeoutMs: 50_000,

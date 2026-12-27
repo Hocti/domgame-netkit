@@ -102,6 +102,12 @@ export class SignalClient {
 		return this.request<HealthRes>('GET', ROUTES.health, undefined, signal);
 	}
 
+	/** Issue a public player ID. The game persists it for later connections. */
+	async issuePlayerId(signal?: AbortSignal): Promise<string> {
+		const { id } = await this.request<{ id: string }>('POST', ROUTES.player, {}, signal);
+		return id;
+	}
+
 	/** A known code is required even for a private listing. Older servers may ignore the query. */
 	async lookup(id: RoomId, signal?: AbortSignal): Promise<SignalRoom | null> {
 		const res = await this.request<RoomsRes>(
