@@ -1,6 +1,6 @@
 {
 	"name": "@domgame-netkit/netsignal",
-	"version": "0.1.0",
+	"version": "0.1.1",
 	"description": "rendezvous for browser-hosted game rooms: a room list and a WebRTC offer/answer mailbox over plain HTTP, deployable on request-scoped serverless",
 	"type": "module",
 	"module": "./dist/netsignal.mjs",

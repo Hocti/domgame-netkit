@@ -1,6 +1,6 @@
 {
 	"name": "@domgame-netkit/netlobby",
-	"version": "0.1.0",
+	"version": "0.1.1",
 	"description": "transport-agnostic lobby + P2P messaging interface for netplay, with an in-process loopback adapter for deterministic tests",
 	"type": "module",
 	"module": "./dist/netlobby.mjs",
